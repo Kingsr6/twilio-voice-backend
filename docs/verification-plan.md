@@ -1,0 +1,81 @@
+# GlobalCaller Verification Plan
+
+This document is a test plan, not a record of tests already executed. Run the live integration cases only after the preview service has a dedicated staging database and test provider credentials.
+
+## 1. Automated checks
+
+| Check | Expected result | Current status |
+|---|---|---|
+| `node --check index.js` | No syntax errors | Passed in latest CI |
+| `node --check wallet.js` | No syntax errors | Passed in latest CI |
+| `node --check private.js` | No syntax errors | Passed in latest CI |
+| GitHub Actions backend syntax workflow | Green | Passed on latest checked commit |
+
+## 2. Wallet and payment integrity
+
+| Test | Procedure | Expected result |
+|---|---|---|
+| Duplicate call charge | Submit the same CallLog ID twice | One ledger charge; second response is idempotent |
+| Duplicate provider CallSid | Submit a second CallLog with an already charged child CallSid | No second deduction |
+| Browser closes during call | Start a staged PSTN call, close the client after connection | Twilio Dial callback still records and bills the completed call |
+| Invalid Twilio callback | Send a callback without a valid Twilio signature | Request rejected; no wallet mutation |
+| Callback duration tampering | Alter a test callback duration while keeping no valid Twilio signature | Request rejected |
+| Insufficient pre-call balance | Request a call when available balance is below one billed minute | Call is refused; no reservation created |
+| Concurrent pre-call requests | Issue simultaneous pre-call checks for one wallet | Reservations do not exceed available balance |
+| Concurrent charge replay | Submit concurrent charge requests for one provider CallSid | One deduction and one charge record |
+| Payment reference mismatch | Verify a successful Flutterwave transaction against a different intent reference | Credit rejected |
+| Payment amount mismatch | Verify a transaction with an amount different from the intent | Credit rejected |
+| Duplicate Flutterwave transaction | Replay an already credited provider transaction ID | Idempotent success only for the original owner/intent; no second credit |
+| Admin adjustment replay | Submit the same adjustment reference twice | One adjustment and one wallet change |
+| Admin adjustment reason | Submit an adjustment without a reason | Request rejected |
+| Admin adjustment during reserved call | Attempt to reduce balance below active call reservations | Request rejected |
+
+## 3. Internal calling authorization
+
+| Test | Procedure | Expected result |
+|---|---|---|
+| Valid internal call | Two active users call each other by client identity | Call connects |
+| Unknown caller identity | Send a signed test webhook with an unregistered caller identity | Call rejected |
+| Unknown recipient identity | Send a signed test webhook with an unregistered recipient identity | Call rejected |
+| Disabled identity | Disable a user's private/voice identity and attempt a call | Call rejected |
+| Inbound PSTN call | Call the configured Twilio number and route to an active client identity | Inbound call remains supported |
+
+## 4. Private WebRTC authorization and reliability
+
+| Test | Procedure | Expected result |
+|---|---|---|
+| Identity allocation race | Request private identities concurrently for the same user | One stable GlobalCall ID |
+| Unique identity allocation | Allocate identities for multiple users concurrently | No duplicate GlobalCall IDs |
+| Directory exact lookup | Search a valid GlobalCall ID | Only the display name and GlobalCall ID are returned |
+| Nonparticipant signal | Submit a signal for a call the user does not belong to | Request rejected |
+| Invalid signal role | Callee submits the initial offer or caller submits the initial answer | Request rejected |
+| Oversized signaling payload | Submit a payload above 16 KB | Request rejected |
+| Expired call signal | Submit signaling after a call expires | Request rejected |
+| Simultaneous calls | Two users initiate calls involving the same participant at the same time | Only one active call is created |
+| Unanswered call timeout | Leave a call ringing beyond 45 seconds | Call becomes missed |
+| TURN credential request | Request ICE servers with a valid account setup | Short-lived ICE credentials returned |
+| TURN relay connectivity | Test peers behind restrictive NATs using TURN | Media connects through relay when direct ICE fails |
+
+## 5. Operational readiness
+
+- Configure Render health-check path to `/health/ready`.
+- Verify `/health/live` returns HTTP 200 without authentication.
+- Verify `/health/ready` returns HTTP 503 when the database or core voice configuration is unavailable.
+- Confirm the PR preview uses a dedicated Neon staging branch and non-production provider credentials.
+- Confirm production Render remains on the approved production branch.
+- Verify logs do not print Base44 tokens, Twilio secrets, Flutterwave secrets, or TURN credentials.
+- Verify admin revenue and reconciliation totals against the Neon ledger.
+- Record browser, Android, iOS, and restrictive-network test results separately.
+
+## 6. Evidence to retain
+
+For the final-year project report, retain:
+
+- CI run URL and commit SHA.
+- Redacted test request/response examples.
+- Database reconciliation output with no personal identifiers.
+- Screenshots of successful and rejected call/payment flows in staging.
+- A diagram of the wallet, call lifecycle, and private signaling flows.
+- A brief explanation of limitations and remaining production controls.
+
+Do not include API keys, bearer tokens, personal phone numbers, full user UUIDs, or live TURN credentials in project evidence.

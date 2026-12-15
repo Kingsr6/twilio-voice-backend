@@ -589,7 +589,8 @@ app.get("/wallet/call-history", walletRouter.authMiddleware, async (req, res) =>
     const limit = Number.isInteger(parsedLimit) ? Math.min(200, Math.max(1, parsedLimit)) : 100;
     const result = await walletRouter.dbPool.query(
       `SELECT s.call_sid, s.caller_identity, s.destination, s.call_type, s.direction,
-              s.status, s.dial_status, s.dial_call_sid, s.duration_seconds,
+              s.status, s.dial_status, s.dial_call_sid,
+              COALESCE(s.duration_seconds, c.duration_seconds) AS duration_seconds,
               s.created_at, s.ended_at,
               c.amount AS charged_amount, c.billed_minutes,
               c.rate_per_minute, c.destination_network,

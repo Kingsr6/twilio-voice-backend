@@ -4,6 +4,7 @@ const twilio = require("twilio");
 const { Pool } = require("pg");
 const walletRouter = require("./wallet");
 const privateRouter = require("./private");
+const { normalizeNigerianNumber } = require("./billing-utils");
 
 const app = express();
 
@@ -404,17 +405,6 @@ async function createVoiceCallSession({
   }
 }
 
-function normalizeNigeriaNumber(value) {
-  let number = String(value || "").trim().replace(/[\s().-]/g, "");
-
-  if (number.startsWith("00")) number = "+" + number.slice(2);
-  if (number.startsWith("234")) number = "+" + number;
-  if (/^0\d{10}$/.test(number)) number = "+234" + number.slice(1);
-
-  if (!/^\+234\d{10}$/.test(number)) return null;
-  return number;
-}
-
 app.post("/voice", async (req, res) => {
   try {
     if (!validateTwilioWebhook(req)) {
@@ -513,7 +503,7 @@ app.post("/voice", async (req, res) => {
         }
       }
     } else {
-      const nigeriaNumber = normalizeNigeriaNumber(to);
+      const nigeriaNumber = normalizeNigerianNumber(to);
       const callerIdentity = from.startsWith("client:")
         ? from.slice("client:".length).trim()
         : "";

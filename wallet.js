@@ -1039,7 +1039,7 @@ router.post(
         req.authUserId
       );
 
-      const ratePerMinute = Number(rate.rate_per_minute);
+      const ratePerMinute = Number(Number(rate.rate_per_minute).toFixed(2));
       const result = await pool.query(
         `SELECT w.balance,
                 COALESCE(SUM(s.reserved_amount), 0) AS reserved_amount
@@ -1077,7 +1077,7 @@ router.post(
         Math.max(59, availableBilledMinutes * 60 - 1)
       );
       const reservedAmount = Number(
-        (Math.floor(maxDurationSeconds / 60) + 1) * ratePerMinute
+        ((Math.floor(maxDurationSeconds / 60) + 1) * ratePerMinute).toFixed(2)
       );
       const callSessionId = crypto.randomUUID();
 

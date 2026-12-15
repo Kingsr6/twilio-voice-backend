@@ -459,17 +459,22 @@ app.post("/voice", async (req, res) => {
           destination: nigeriaNumber,
           callType: "external",
         });
-        // Rolling-deployment compatibility: older clients do not send
-        // CallSessionId yet, so they retain browser-triggered authoritative
-        // billing. New clients bind a reservation and are auto-billed by the
-        // signed Twilio completion callback.
-        if (req.body.CallSessionId) {
-          const billingSession = await walletRouter.bindCallBillingSession({
-            callSessionId: req.body.CallSessionId,
-            userId: callerUserId,
-            destinationNumber: nigeriaNumber,
-            parentCallSid: req.body.CallSid,
-          });
+        // Bind the pre-call reservation. Older clients that do not yet pass
+        // CallSessionId are supported by matching their most recent authenticated
+        // /wallet/precall session for this user and destination.
+        const billingSession = req.body.CallSessionId
+          ? await walletRouter.bindCallBillingSession({
+              callSessionId: req.body.CallSessionId,
+              userId: callerUserId,
+              destinationNumber: nigeriaNumber,
+              parentCallSid: req.body.CallSid,
+            })
+          : await walletRouter.bindLatestCallBillingSession({
+              userId: callerUserId,
+              destinationNumber: nigeriaNumber,
+              parentCallSid: req.body.CallSid,
+            });
+        if (billingSession) {
           dialOptions.timeLimit = billingSession.maxDurationSeconds;
         }
         const dial = twiml.dial(dialOptions);

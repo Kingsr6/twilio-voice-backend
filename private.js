@@ -135,6 +135,36 @@ router.use(async (req, res, next) => {
   }
 });
 
+// Identity bootstrap and device registration are the only endpoints that may
+// run before a device is registered. All other private operations are bound to
+// an active device owned by the authenticated Base44 account.
+router.use(async (req, res, next) => {
+  const routeKey = req.method + " " + req.path;
+  if (routeKey === "GET /private/me" || routeKey === "POST /private/devices/register") {
+    return next();
+  }
+
+  const deviceId = String(req.get("X-Device-Id") || "").trim();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(deviceId)) {
+    return res.status(403).json({ error: "Register this device before using private calling." });
+  }
+
+  try {
+    const result = await pool.query(
+      "SELECT 1 FROM private_devices WHERE device_id=$1 AND user_id=$2 AND status='active'",
+      [deviceId, req.authUserId]
+    );
+    if (!result.rows.length) {
+      return res.status(403).json({ error: "This device is not registered or has been revoked." });
+    }
+    req.privateDeviceId = deviceId;
+    return next();
+  } catch (error) {
+    console.error("[private/device-auth] Error:", error.message || error);
+    return res.status(503).json({ error: "Could not verify this device. Try again shortly." });
+  }
+});
+
 function requireActiveAccount(req, res) {
   if (req.authUser && req.authUser.account_status === "inactive") {
     res.status(403).json({ error: "This account is inactive." });
@@ -300,13 +330,13 @@ router.post("/private/devices/register", async (req, res) => {
     const result = await pool.query(
       "INSERT INTO private_devices(device_id,user_id,device_type,device_name,status,last_seen_at) " +
       "VALUES($1,$2,$3,$4,'active',NOW()) ON CONFLICT(device_id) DO UPDATE " +
-      "SET device_type=EXCLUDED.device_type,device_name=EXCLUDED.device_name,status='active',last_seen_at=NOW() " +
-      "WHERE private_devices.user_id=EXCLUDED.user_id " +
+      "SET device_type=EXCLUDED.device_type,device_name=EXCLUDED.device_name,last_seen_at=NOW() " +
+      "WHERE private_devices.user_id=EXCLUDED.user_id AND private_devices.status='active' " +
       "RETURNING device_id,device_type,device_name,status,last_seen_at",
       [deviceId, req.authUserId, deviceType, deviceName]
     );
     if (!result.rows[0]) {
-      return res.status(409).json({ error: "This device is already registered to another account." });
+      return res.status(409).json({ error: "This device is registered to another account or has been revoked. Register a new device ID to continue." });
     }
     return res.json({
       deviceId: result.rows[0].device_id,

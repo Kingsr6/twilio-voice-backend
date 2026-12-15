@@ -39,6 +39,16 @@ test("rejects provider transaction ID mismatch", () => {
   assert.match(result.error, /transaction ID mismatch/i);
 });
 
+test("rejects non-numeric provider transaction identifiers", () => {
+  const result = validateFlutterwaveTransaction(
+    { ...validTransaction, id: "not-a-transaction-id" },
+    intent,
+    "not-a-transaction-id"
+  );
+  assert.equal(result.ok, false);
+  assert.match(result.error, /transaction ID mismatch/i);
+});
+
 test("rejects payment reference mismatch", () => {
   const result = validateFlutterwaveTransaction(
     { ...validTransaction, tx_ref: "OTHER_REF" },

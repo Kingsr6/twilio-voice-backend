@@ -284,6 +284,11 @@ async function authMiddleware(req, res, next) {
         error: "Invalid authentication.",
       });
     }
+    if (user.account_status === "inactive") {
+      return res.status(403).json({
+        error: "This account is inactive.",
+      });
+    }
 
     // Canonical identity comes ONLY from
     // the validated Base44 token.

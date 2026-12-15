@@ -103,7 +103,12 @@ async function initPrivateSchema() {
   await pool.query("INSERT INTO private_gc_counter(id,value) VALUES(1,10000000) ON CONFLICT(id) DO NOTHING");
 }
 
-const privateSchemaReady = initPrivateSchema();
+const privateSchemaReady = initPrivateSchema()
+  .then(() => true)
+  .catch((error) => {
+    console.error("[private] schema initialization failed:", error.message || error);
+    return false;
+  });
 
 const rateBuckets = new Map();
 router.use((req, res, next) => {
@@ -140,7 +145,8 @@ async function expireStaleCalls() {
 
 router.use(async (req, res, next) => {
   try {
-    await privateSchemaReady;
+    const ready = await privateSchemaReady;
+    if (!ready) return res.status(503).json({ error: "Private calling service is temporarily unavailable." });
     return next();
   } catch (error) {
     console.error("[private] schema unavailable:", error.message || error);

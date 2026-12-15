@@ -3,6 +3,7 @@ const cors = require("cors");
 const twilio = require("twilio");
 const { Pool } = require("pg");
 const walletRouter = require("./wallet");
+const privateRouter = require("./private");
 
 const app = express();
 
@@ -537,6 +538,7 @@ app.post("/voice/dial-status", async (req, res) => {
 // ============================================================
 
 app.use(walletRouter);
+app.use(privateRouter);
 
 // ============================================================
 // START SERVER

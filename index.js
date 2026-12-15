@@ -13,6 +13,28 @@ const app = express();
 
 // Render terminates TLS and forwards the original client address.
 app.set("trust proxy", 1);
+app.disable("x-powered-by");
+
+// Baseline security headers for API responses. No restrictive CSP is set here
+// because the browser client loads Twilio and payment SDK resources separately.
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "microphone=(self), camera=(), geolocation=()");
+  if (req.secure) {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  if (
+    req.path === "/token" ||
+    req.path.startsWith("/wallet/") ||
+    req.path.startsWith("/private/")
+  ) {
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    res.setHeader("Pragma", "no-cache");
+  }
+  return next();
+});
 
 const allowedOrigins = new Set([
   "https://globalcaller.base44.app",
@@ -33,8 +55,8 @@ app.use(cors({
   credentials: false,
   maxAge: 600,
 }));
-app.use(express.json());
-app.use(express.urlencoded({ extended: false }));
+app.use(express.json({ limit: '64kb' }));
+app.use(express.urlencoded({ extended: false, limit: '64kb' }));
 
 // ============================================================
 // ENVIRONMENT VARIABLES

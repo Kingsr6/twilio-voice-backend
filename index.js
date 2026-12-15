@@ -2,6 +2,7 @@ const express = require("express");
 const cors = require("cors");
 const twilio = require("twilio");
 const { Pool } = require("pg");
+const walletRouter = require("./wallet");
 
 const app = express();
 
@@ -372,12 +373,12 @@ app.post("/voice", async (req, res) => {
     }
 
     const callbackUrl = `${req.protocol}://${req.get("host")}/voice/dial-status`;
-    const dial = twiml.dial({
+    const dialOptions = {
       callerId,
       answerOnBridge: true,
       action: callbackUrl,
       method: "POST",
-    });
+    };
 
     if (to.startsWith("client:")) {
       const clientId = to.replace(/^client:/, "").trim();
@@ -420,6 +421,7 @@ app.post("/voice", async (req, res) => {
             destination: `client:${clientId}`,
             callType: "internal",
           });
+          const dial = twiml.dial(dialOptions);
           dial.client(clientId);
         }
       }
@@ -436,12 +438,20 @@ app.post("/voice", async (req, res) => {
         twiml.say("This call is not authorized.");
         twiml.hangup();
       } else {
-        await createVoiceCallSession({
+        const callerUserId = await createVoiceCallSession({
           callSid: req.body.CallSid,
           callerIdentity,
           destination: nigeriaNumber,
           callType: "external",
         });
+        const billingSession = await walletRouter.bindCallBillingSession({
+          callSessionId: req.body.CallSessionId,
+          userId: callerUserId,
+          destinationNumber: nigeriaNumber,
+          parentCallSid: req.body.CallSid,
+        });
+        dialOptions.timeLimit = billingSession.maxDurationSeconds;
+        const dial = twiml.dial(dialOptions);
         dial.number(nigeriaNumber);
       }
     }
@@ -496,6 +506,15 @@ app.post("/voice/dial-status", async (req, res) => {
       [dialCallSid || null, dialStatus, duration, parentCallSid]
     );
 
+    const billingResult = await walletRouter.chargeCallSessionFromTwilio({
+      parentCallSid,
+      dialCallSid,
+      dialStatus,
+    });
+    if (billingResult?.reviewRequired) {
+      console.error("[voice/dial-status] Call requires billing review:", billingResult.reason);
+    }
+
     return res.type("text/xml").send(new twilio.twiml.VoiceResponse().toString());
   } catch (error) {
     console.error("[voice/dial-status] Error:", error.message || error);
@@ -507,7 +526,7 @@ app.post("/voice/dial-status", async (req, res) => {
 // SECURE WALLET ROUTES
 // ============================================================
 
-app.use(require("./wallet"));
+app.use(walletRouter);
 
 // ============================================================
 // START SERVER

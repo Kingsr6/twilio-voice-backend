@@ -565,6 +565,7 @@ router.post("/private/admin/identity-status", async (req, res) => {
     return res.status(400).json({ error: "user_id and a valid identity status are required." });
   }
   const directoryStatus = status === "active" ? "active" : "inactive";
+  const voiceStatus = status === "active" ? "active" : "disabled";
   try {
     const client = await pool.connect();
     try {
@@ -582,7 +583,7 @@ router.post("/private/admin/identity-status", async (req, res) => {
       }
       await client.query(
         "UPDATE voice_identities SET status=$1 WHERE user_id=$2",
-        [directoryStatus, userId]
+        [voiceStatus, userId]
       );
       if (status !== "active") {
         // Re-enabling an identity must not silently re-enable devices that

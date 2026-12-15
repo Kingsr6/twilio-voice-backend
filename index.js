@@ -1,6 +1,7 @@
 const express = require("express");
 const cors = require("cors");
 const twilio = require("twilio");
+const { Pool } = require("pg");
 
 const app = express();
 
@@ -47,6 +48,39 @@ const TWILIO_TWIML_APP_SID = envValue("TWILIO_TWIML_APP_SID");
 const TWILIO_CALLER_ID = envValue("TWILIO_CALLER_ID");
 const TWILIO_AUTH_TOKEN = envValue("TWILIO_AUTH_TOKEN");
 const BASE44_APP_ID = envValue("BASE44_APP_ID");
+const DATABASE_URL = envValue("DATABASE_URL");
+
+// Internal-call authorization directory. Entries are populated only after
+// /token validates a real Base44 session; Twilio webhooks can then authorize
+// both the caller and recipient without trusting browser-supplied identities.
+let secureDatabaseUrl = DATABASE_URL;
+if (DATABASE_URL && process.env.NODE_ENV === "production") {
+  const parsedDatabaseUrl = new URL(DATABASE_URL);
+  parsedDatabaseUrl.searchParams.set("sslmode", "verify-full");
+  secureDatabaseUrl = parsedDatabaseUrl.toString();
+}
+const identityPool = new Pool({
+  connectionString: secureDatabaseUrl,
+  ssl: process.env.NODE_ENV === "production"
+    ? { rejectUnauthorized: true }
+    : false,
+});
+const voiceIdentitySchemaReady = identityPool.query(`
+  CREATE TABLE IF NOT EXISTS voice_identities (
+    identity TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active'
+      CHECK (status IN ('active', 'disabled')),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_voice_identities_user_status
+    ON voice_identities(user_id, status);
+`).then(() => {
+  console.log("[voice] identity authorization schema ready");
+}).catch((error) => {
+  console.error("[voice] identity authorization schema failed:", error.message);
+  throw error;
+});
 
 // Small per-instance fixed-window limiter. Render currently runs one instance;
 // use a shared store before scaling to multiple instances.
@@ -183,6 +217,27 @@ app.get("/token", tokenRateLimit, requireBase44User, async (req, res) => {
       });
     }
 
+    // Keep the internal-call directory synchronized from authenticated sessions.
+    // Inactive accounts are disabled and cannot obtain new voice tokens.
+    await voiceIdentitySchemaReady;
+    const accountActive = user.account_status !== "inactive";
+    await identityPool.query(
+      `INSERT INTO voice_identities (identity, user_id, status, updated_at)
+       SELECT value, $2, $3, NOW()
+       FROM UNNEST($1::text[]) AS value
+       ON CONFLICT (identity)
+       DO UPDATE SET user_id = EXCLUDED.user_id,
+                     status = EXCLUDED.status,
+                     updated_at = NOW()`,
+      [Array.from(allowedIdentities), user.id, accountActive ? "active" : "disabled"]
+    );
+
+    if (!accountActive) {
+      return res.status(403).json({
+        error: "This account is inactive. Contact support to restore calling access.",
+      });
+    }
+
     const AccessToken = twilio.jwt.AccessToken;
     const VoiceGrant = AccessToken.VoiceGrant;
     const voiceGrant = new VoiceGrant({
@@ -251,13 +306,14 @@ function normalizeNigeriaNumber(value) {
   return number;
 }
 
-app.post("/voice", (req, res) => {
+app.post("/voice", async (req, res) => {
   try {
     if (!validateTwilioWebhook(req)) {
       return res.status(403).type("text/plain").send("Invalid Twilio signature.");
     }
 
     const to = String(req.body.To || "").trim();
+    const from = String(req.body.From || "").trim();
     const callerId = TWILIO_CALLER_ID;
 
     if (!callerId) {
@@ -278,10 +334,39 @@ app.post("/voice", (req, res) => {
 
     if (to.startsWith("client:")) {
       const clientId = to.replace(/^client:/, "").trim();
-      if (!clientId || !/^[A-Za-z0-9_.:@+-]{1,128}$/.test(clientId)) {
-        twiml.say("Invalid client destination.");
+      const callerIdentity = from.startsWith("client:")
+        ? from.slice("client:".length).trim()
+        : "";
+
+      if (
+        !clientId ||
+        !/^[A-Za-z0-9_.:@+-]{1,128}$/.test(clientId) ||
+        !callerIdentity ||
+        !/^[A-Za-z0-9_.:@+-]{1,128}$/.test(callerIdentity) ||
+        callerIdentity === clientId
+      ) {
+        twiml.say("Invalid internal call identity.");
+        twiml.hangup();
       } else {
-        dial.client(clientId);
+        // A valid Twilio signature proves the webhook came from Twilio, not
+        // that this caller may reach an arbitrary client identity. Require
+        // both identities to be present and active in the server-owned
+        // directory populated by authenticated /token requests.
+        await voiceIdentitySchemaReady;
+        const authorized = await identityPool.query(
+          `SELECT identity
+           FROM voice_identities
+           WHERE identity = ANY($1::text[])
+             AND status = 'active'`,
+          [[callerIdentity, clientId]]
+        );
+
+        if (authorized.rows.length !== 2) {
+          twiml.say("This internal call is not authorized or the user is unavailable.");
+          twiml.hangup();
+        } else {
+          dial.client(clientId);
+        }
       }
     } else {
       const nigeriaNumber = normalizeNigeriaNumber(to);

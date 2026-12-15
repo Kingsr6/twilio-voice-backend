@@ -1,5 +1,6 @@
 const express = require("express");
 const wallet = require("./wallet");
+const { isPrivateSignalAllowed } = require("./private-utils");
 
 const router = express.Router();
 const pool = wallet.dbPool;
@@ -724,10 +725,7 @@ router.post("/private/signals", async (req, res) => {
       await client.query("ROLLBACK");
       return res.status(409).json({ error: "This call is no longer accepting signals." });
     }
-    if (
-      (kind === "offer" && !isCaller) ||
-      (kind === "answer" && (!isReceiver || row.status !== "accepted"))
-    ) {
+    if (!isPrivateSignalAllowed({ kind, isCaller, isReceiver, status: row.status })) {
       await client.query("ROLLBACK");
       return res.status(403).json({ error: "This signal is not allowed from your side or the current call state." });
     }

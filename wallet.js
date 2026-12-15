@@ -1020,7 +1020,7 @@ router.post(
           network
         );
 
-      if (!rate) {
+      if (!rate || !Number.isFinite(Number(rate.rate_per_minute)) || Number(rate.rate_per_minute) <= 0) {
         return res.json({
           canCall: false,
           reason:
@@ -1082,7 +1082,7 @@ router.post(
            id, user_id, destination_number, destination_network,
            rate_per_minute, reserved_amount, max_duration_seconds,
            status, expires_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', NOW() + INTERVAL '15 minutes')`,
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', NOW() + INTERVAL '5 minutes')`,
         [
           callSessionId,
           req.authUserId,
@@ -1113,6 +1113,30 @@ router.post(
         error:
           "Could not check wallet balance.",
       });
+    }
+  }
+);
+
+// Cancel an unused pre-call reservation if the browser cannot start dialing.
+router.post(
+  "/wallet/cancel-call-session",
+  async (req, res) => {
+    const callSessionId = String(req.body.call_session_id || "").trim();
+    if (!/^[0-9a-f-]{36}$/i.test(callSessionId)) {
+      return res.status(400).json({ cancelled: false, error: "Valid call_session_id is required." });
+    }
+    try {
+      const result = await pool.query(
+        `UPDATE call_billing_sessions
+         SET status = 'cancelled', updated_at = NOW()
+         WHERE id = $1 AND user_id = $2 AND status = 'ready'
+         RETURNING id`,
+        [callSessionId, req.authUserId]
+      );
+      return res.json({ cancelled: result.rowCount === 1 });
+    } catch (error) {
+      console.error("[wallet/cancel-call-session] Error:", error.message || error);
+      return res.status(500).json({ cancelled: false, error: "Could not release call reservation." });
     }
   }
 );

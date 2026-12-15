@@ -2,6 +2,8 @@
 
 Express backend for GlobalCaller voice, wallet, payment verification, and call billing.
 
+For local development, copy `.env.example` to `.env` and replace the placeholders with test credentials. The real `.env` file is ignored by Git and must never be committed.
+
 ## Security boundaries
 
 - Browser requests to wallet endpoints authenticate with a Base44 bearer token. The backend derives the user ID from the validated session; request-body user IDs are not trusted.
@@ -23,7 +25,7 @@ Express backend for GlobalCaller voice, wallet, payment verification, and call b
 - `FLW_SECRET_KEY`
 - `public_key` (Flutterwave public key; safe to return to the authenticated browser)
 
-Optional: `GLOBALCALL_ALLOWED_ORIGINS` is a comma-separated list of additional browser origins.
+Optional: `BASE_URL` is the externally reachable backend URL; `GLOBALCALL_ALLOWED_ORIGINS` is a comma-separated list of additional browser origins; `WALLET_MIGRATION_ENABLED=true` is permitted only on isolated staging environments.
 
 ## Wallet endpoints
 
@@ -52,7 +54,7 @@ All wallet endpoints require Base44 bearer authentication.
 
 ## Validation
 
-Run `npm run check` to perform JavaScript syntax checks for `index.js`, `wallet.js`, and `private.js`.
+Run `npm run check` for JavaScript syntax checks and `npm test` for unit tests covering billing, payment verification, and private signaling authorization.
 
 Live Twilio calls, Flutterwave payments, database migrations, and wallet deductions require a separately controlled test environment. Do not use production credentials for routine development tests.
 

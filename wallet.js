@@ -1634,17 +1634,34 @@ router.post(
 
       const duration = verifiedCall.durationSeconds;
 
-      const network = detectNetwork(destinationNumber);
-      const rate = await getRateForNetwork(req.base44Client, network);
+      const sessionRateResult = await pool.query(
+        `SELECT destination_network, rate_per_minute
+         FROM call_billing_sessions
+         WHERE parent_call_sid = $1
+           AND user_id = $2
+           AND destination_number = $3
+         LIMIT 1`,
+        [String(provider_call_id), userId, destinationNumber]
+      );
 
-      if (!rate) {
-        return res.status(400).json({
-          charged: false,
-          error: `No rate configured for ${network}.`,
-        });
+      let network;
+      let ratePerMinute;
+      if (sessionRateResult.rows.length > 0) {
+        // Use the server-side rate snapshot taken before dialing so an admin
+        // rate change during a call cannot alter the agreed charge.
+        network = sessionRateResult.rows[0].destination_network;
+        ratePerMinute = Number(sessionRateResult.rows[0].rate_per_minute);
+      } else {
+        network = detectNetwork(destinationNumber);
+        const rate = await getRateForNetwork(req.base44Client, network);
+        if (!rate || !Number.isFinite(Number(rate.rate_per_minute)) || Number(rate.rate_per_minute) <= 0) {
+          return res.status(400).json({
+            charged: false,
+            error: `No rate configured for ${network}.`,
+          });
+        }
+        ratePerMinute = Number(Number(rate.rate_per_minute).toFixed(2));
       }
-
-      const ratePerMinute = Number(rate.rate_per_minute);
       const billedMinutes = calculateBilledMinutes(duration);
       const cost = calculateCost(billedMinutes, ratePerMinute);
 

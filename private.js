@@ -237,6 +237,8 @@ router.get("/private/me", async (req, res) => {
 
 router.get("/private/directory/:gcId", async (req, res) => {
   if (!requireActiveAccount(req, res)) return;
+  const requester = await getOrCreatePrivateIdentity(req.authUserId, req.authUser && req.authUser.full_name);
+  if (requester.status !== "active") return res.status(403).json({ error: "Your private identity is unavailable." });
   const gcId = normalizeGcId(req.params.gcId);
   if (!/^GC-\d{8}$/.test(gcId)) return res.status(400).json({ error: "Enter a valid GlobalCall ID." });
   try {
@@ -269,7 +271,8 @@ router.post("/private/devices/register", async (req, res) => {
     return res.status(400).json({ error: "Unsupported device type." });
   }
   try {
-    await getOrCreatePrivateIdentity(req.authUserId, req.authUser && req.authUser.full_name);
+    const identity = await getOrCreatePrivateIdentity(req.authUserId, req.authUser && req.authUser.full_name);
+    if (identity.status !== "active") return res.status(403).json({ error: "Your private identity is unavailable." });
     const result = await pool.query(
       "INSERT INTO private_devices(device_id,user_id,device_type,device_name,status,last_seen_at) " +
       "VALUES($1,$2,$3,$4,'active',NOW()) ON CONFLICT(device_id) DO UPDATE " +
@@ -328,18 +331,37 @@ router.post("/private/calls", async (req, res) => {
     }
     if (receiver.user_id === req.authUserId) return res.status(400).json({ error: "You cannot call your own GlobalCall ID." });
 
-    const busy = await pool.query(
-      "SELECT call_id FROM private_call_sessions WHERE status IN ('ringing','accepted') " +
-      "AND (caller_user_id=$1 OR receiver_user_id=$1 OR caller_user_id=$2 OR receiver_user_id=$2) LIMIT 1",
-      [req.authUserId, receiver.user_id]
-    );
-    if (busy.rows.length) return res.status(409).json({ error: "One of these users is already on a private call." });
+    const client = await pool.connect();
+    let created;
+    try {
+      await client.query("BEGIN");
+      const lockIds = [req.authUserId, receiver.user_id].sort();
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [lockIds[0]]);
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [lockIds[1]]);
 
-    const created = await pool.query(
-      "INSERT INTO private_call_sessions(caller_user_id,receiver_user_id,status) " +
-      "VALUES($1,$2,'ringing') RETURNING call_id,status,created_at",
-      [req.authUserId, receiver.user_id]
-    );
+      const busy = await client.query(
+        "SELECT call_id FROM private_call_sessions WHERE status IN ('ringing','accepted') " +
+        "AND (caller_user_id=$1 OR receiver_user_id=$1 OR caller_user_id=$2 OR receiver_user_id=$2) LIMIT 1",
+        [req.authUserId, receiver.user_id]
+      );
+      if (busy.rows.length) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({ error: "One of these users is already on a private call." });
+      }
+
+      created = await client.query(
+        "INSERT INTO private_call_sessions(caller_user_id,receiver_user_id,status) " +
+        "VALUES($1,$2,'ringing') RETURNING call_id,status,created_at",
+        [req.authUserId, receiver.user_id]
+      );
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+
     return res.status(201).json({
       id: created.rows[0].call_id,
       direction: "outgoing",

@@ -70,6 +70,7 @@ The browser stopwatch is not the financial source of truth. The client records z
 - Call charges and payment credits have provider-level uniqueness/idempotency checks.
 - Admin financial endpoints require an authenticated admin role. Admin account suspension synchronizes the Base44 account status with Neon voice identities, private identities, directory entries, and active private calls. The admin client reads Neon wallet balances and submits reason-required, idempotent adjustments; it does not write wallet values into Base44 `User.balance`.
 - Private-call signals are restricted to the two participants and expire after five minutes.
+- Private API requests require both the authenticated Base44 account token and an active registered device ID in `X-Device-Id`; device ownership is checked server-side, and revoked device IDs cannot reactivate themselves through heartbeat requests.
 - Directory lookups return a GlobalCall ID and display name, not the user's internal UUID.
 - Legacy Base44 private-call, identity, directory, device, signal, and WalletTransaction entities are admin-only; client private-call and financial writes go through the authenticated Neon-backed backend.
 - TURN credentials are ephemeral and generated server-side; account credentials are never sent to clients.

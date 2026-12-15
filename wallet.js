@@ -1381,8 +1381,16 @@ async function chargeCallSessionFromTwilio({ parentCallSid, dialCallSid, dialSta
       const deduct = await client.query(
         `UPDATE wallets
          SET balance = balance - $1, updated_at = NOW()
-         WHERE user_id = $2 AND balance >= $1`,
-        [cost, session.user_id]
+         WHERE user_id = $2
+           AND balance >= $1 + COALESCE((
+             SELECT SUM(reserved_amount)
+             FROM call_billing_sessions
+             WHERE user_id = $2
+               AND status IN ('ready', 'initiated', 'billing_review')
+               AND expires_at > NOW()
+               AND parent_call_sid IS DISTINCT FROM $3
+           ), 0)`,
+        [cost, session.user_id, parentCallSid]
       );
       if (deduct.rowCount !== 1) {
         await client.query(
@@ -2174,7 +2182,25 @@ router.post(
         }
 
         const currentBalance = Number(walletResult.rows[0]?.balance || 0);
+        const reservationResult = await client.query(
+          `SELECT COALESCE(SUM(reserved_amount), 0) AS reserved_amount
+           FROM call_billing_sessions
+           WHERE user_id = $1
+             AND status IN ('ready', 'initiated', 'billing_review')
+             AND expires_at > NOW()`,
+          [userId]
+        );
+        const reservedAmount = Number(reservationResult.rows[0]?.reserved_amount || 0);
         const newBalance = Number((currentBalance + amount).toFixed(2));
+        if (newBalance < reservedAmount) {
+          await client.query("ROLLBACK");
+          return res.status(409).json({
+            adjusted: false,
+            error: "Adjustment would consume funds reserved for active calls.",
+            currentBalance,
+            reservedAmount,
+          });
+        }
         if (newBalance < 0) {
           await client.query("ROLLBACK");
           return res.status(409).json({

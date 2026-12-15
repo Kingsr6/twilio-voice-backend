@@ -1970,6 +1970,45 @@ router.get(
 // ============================================================
 
 router.get(
+  "/wallet/admin/balances",
+  async (req, res) => {
+    if (req.authUser?.role !== "admin") {
+      return res.status(403).json({ error: "Admin access required." });
+    }
+    const parsedLimit = Number.parseInt(req.query.limit, 10);
+    const limit = Number.isInteger(parsedLimit) ? Math.min(500, Math.max(1, parsedLimit)) : 200;
+    try {
+      const users = await req.base44Client.entities.User.list("-created_date", limit);
+      const userIds = (users || []).map((user) => user.id).filter(Boolean);
+      const wallets = userIds.length
+        ? await pool.query(
+            "SELECT user_id,balance FROM wallets WHERE user_id=ANY($1::text[])",
+            [userIds]
+          )
+        : { rows: [] };
+      const balanceByUser = new Map(
+        wallets.rows.map((row) => [row.user_id, Number(row.balance || 0)])
+      );
+      return res.json({
+        currency: "NGN",
+        users: (users || []).map((user) => ({
+          id: user.id,
+          fullName: user.full_name || "",
+          email: user.email || "",
+          accountStatus: user.account_status || "active",
+          extension: user.extension || "",
+          globalCallNumber: user.globalcall_number || "",
+          balance: balanceByUser.get(user.id) || 0,
+        })),
+      });
+    } catch (error) {
+      console.error("[wallet/admin/balances] Error:", error.message || error);
+      return res.status(500).json({ error: "Could not load authoritative wallet balances." });
+    }
+  }
+);
+
+router.get(
   "/wallet/admin/revenue",
   async (req, res) => {
     if (req.authUser?.role !== "admin") {

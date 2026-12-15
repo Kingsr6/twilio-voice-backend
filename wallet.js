@@ -10,6 +10,8 @@ const router = express.Router();
 const DATABASE_URL = process.env.DATABASE_URL;
 const BASE44_APP_ID = process.env.BASE44_APP_ID;
 const FLW_SECRET_KEY = process.env.FLW_SECRET_KEY;
+const TWILIO_ACCOUNT_SID = String(process.env.TWILIO_ACCOUNT_SID || "").trim();
+const TWILIO_AUTH_TOKEN = String(process.env.TWILIO_AUTH_TOKEN || "").trim();
 
 if (!DATABASE_URL) {
   console.error("[wallet] DATABASE_URL is missing.");
@@ -89,6 +91,35 @@ async function initSchema() {
       created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
+    -- Keep schema upgrades idempotent for both fresh and existing databases.
+    ALTER TABLE payment_intents
+      ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'NGN';
+
+    ALTER TABLE call_charges
+      ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'NGN';
+
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_call_charges_provider_call_id
+      ON call_charges(provider_call_id)
+      WHERE provider_call_id IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS voice_call_sessions (
+      call_sid TEXT PRIMARY KEY,
+      caller_user_id TEXT NOT NULL,
+      caller_identity TEXT NOT NULL,
+      destination TEXT NOT NULL,
+      call_type TEXT NOT NULL CHECK (call_type IN ('internal', 'external')),
+      status TEXT NOT NULL DEFAULT 'initiated',
+      dial_call_sid TEXT,
+      dial_status TEXT,
+      duration_seconds INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      ended_at TIMESTAMPTZ,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_voice_call_sessions_user_created
+      ON voice_call_sessions(caller_user_id, created_at DESC);
+
     CREATE TABLE IF NOT EXISTS migration_audit (
       user_id              TEXT PRIMARY KEY,
       old_base44_balance   NUMERIC(12,2) NOT NULL,
@@ -97,6 +128,20 @@ async function initSchema() {
       error_message        TEXT,
       created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    CREATE TABLE IF NOT EXISTS wallet_adjustments (
+      id              TEXT PRIMARY KEY,
+      adjustment_ref  TEXT NOT NULL UNIQUE,
+      user_id         TEXT NOT NULL,
+      admin_user_id   TEXT NOT NULL,
+      amount          NUMERIC(12,2) NOT NULL,
+      reason          TEXT NOT NULL,
+      currency        TEXT NOT NULL DEFAULT 'NGN',
+      created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_wallet_adjustments_user_created
+      ON wallet_adjustments(user_id, created_at DESC);
 
     CREATE INDEX IF NOT EXISTS idx_payment_intents_user
       ON payment_intents(user_id);
@@ -764,6 +809,18 @@ router.post(
       // The intent row is locked, so only one concurrent request for the same
       // tx_ref can pass this status check at a time.
       if (intent.status === "credited") {
+        // A replay is idempotent only for the exact Flutterwave transaction
+        // already recorded against this intent. A different successful
+        // transaction must never be reported as this user's prior credit.
+        const verifiedTransactionId = String(transaction.id || transaction_id);
+        if (!intent.flw_transaction_id || String(intent.flw_transaction_id) !== verifiedTransactionId) {
+          await client.query("ROLLBACK");
+          return res.status(409).json({
+            credited: false,
+            error: "This payment intent was already credited by a different transaction.",
+          });
+        }
+
         await client.query("ROLLBACK");
         const balanceResult = await pool.query(
           "SELECT balance FROM wallets WHERE user_id = $1",
@@ -774,6 +831,14 @@ router.post(
           idempotent: true,
           amount: expectedAmount,
           newBalance: Number(balanceResult.rows[0]?.balance || 0),
+        });
+      }
+
+      if (intent.status !== "pending") {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          credited: false,
+          error: "This payment intent is not eligible for credit.",
         });
       }
 
@@ -814,16 +879,41 @@ router.post(
         );
       } catch (error) {
         if (error.code === "23505") {
+          // A uniqueness error aborts the current PostgreSQL transaction.
+          // Roll it back before checking whether this was a legitimate replay.
           await client.query("ROLLBACK");
-          const existingBalance = await pool.query(
-            "SELECT balance FROM wallets WHERE user_id = $1",
-            [userId]
+          const existingCredit = await pool.query(
+            `SELECT user_id, tx_ref, amount, status
+             FROM funding_credits
+             WHERE flw_transaction_id = $1`,
+            [String(transaction.id || transaction_id)]
           );
-          return res.json({
-            credited: true,
-            idempotent: true,
-            amount: expectedAmount,
-            newBalance: Number(existingBalance.rows[0]?.balance || 0),
+
+          // A duplicate Flutterwave transaction is successful only when the
+          // existing ledger row belongs to this same user and payment intent.
+          const existing = existingCredit.rows[0];
+          if (
+            existing &&
+            existing.user_id === userId &&
+            existing.tx_ref === intent.tx_ref &&
+            Number(existing.amount) === expectedAmount &&
+            existing.status === "successful"
+          ) {
+            const existingBalance = await pool.query(
+              "SELECT balance FROM wallets WHERE user_id = $1",
+              [userId]
+            );
+            return res.json({
+              credited: true,
+              idempotent: true,
+              amount: expectedAmount,
+              newBalance: Number(existingBalance.rows[0]?.balance || 0),
+            });
+          }
+
+          return res.status(409).json({
+            credited: false,
+            error: "This Flutterwave transaction has already been used.",
           });
         }
         throw error;
@@ -850,15 +940,9 @@ router.post(
 
       if (markResult.rowCount !== 1) {
         await client.query("ROLLBACK");
-        const existingBalance = await pool.query(
-          "SELECT balance FROM wallets WHERE user_id = $1",
-          [userId]
-        );
-        return res.json({
-          credited: true,
-          idempotent: true,
-          amount: expectedAmount,
-          newBalance: Number(existingBalance.rows[0]?.balance || 0),
+        return res.status(409).json({
+          credited: false,
+          error: "Payment intent state changed before the credit could be committed.",
         });
       }
 
@@ -987,196 +1071,256 @@ router.post(
 // ============================================================
 // POST /wallet/charge
 //
-// Atomic and idempotent call billing.
+// Authoritative Twilio billing.
+// The browser supplies only the CallLog ID and parent CallSid.
+// The backend verifies ownership, retrieves the Twilio parent + dial leg,
+// and prices the completed PSTN leg using Twilio's duration.
 // ============================================================
+
+function normalizeNigerianNumber(value) {
+  let number = String(value || "").trim().replace(/[\s().-]/g, "");
+  if (number.startsWith("00")) number = "+" + number.slice(2);
+  if (number.startsWith("234")) number = "+" + number;
+  if (/^0\d{10}$/.test(number)) number = "+234" + number.slice(1);
+  return /^\+234\d{10}$/.test(number) ? number : null;
+}
+
+function getTwilioClient() {
+  if (!TWILIO_ACCOUNT_SID || !TWILIO_AUTH_TOKEN) {
+    throw new Error("Twilio REST credentials are not configured.");
+  }
+  const twilio = require("twilio");
+  return twilio(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN);
+}
+
+async function getVerifiedPstnCall({ providerCallId, user, destinationNumber }) {
+  if (!/^CA[0-9a-fA-F]{32}$/.test(String(providerCallId || ""))) {
+    const error = new Error("Invalid Twilio CallSid.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const client = getTwilioClient();
+  const parent = await client.calls(providerCallId).fetch();
+
+  // The parent call must have originated from this authenticated user's
+  // Twilio Voice SDK identity. This prevents charging against another user's
+  // CallSid even if a caller obtains or guesses one.
+  const parentFrom = String(parent.from || "");
+  const parentIdentity = parentFrom.startsWith("client:")
+    ? parentFrom.slice("client:".length)
+    : "";
+  const allowedIdentities = new Set(
+    [user.id, user.globalcall_number, user.extension, user.username, user.email]
+      .filter(Boolean)
+      .map((value) => String(value).trim())
+  );
+
+  if (!parentIdentity || !allowedIdentities.has(parentIdentity)) {
+    const error = new Error("Twilio call does not belong to the authenticated account.");
+    error.statusCode = 403;
+    throw error;
+  }
+
+  if (parent.status !== "completed") {
+    const error = new Error("Twilio has not marked this call as completed yet.");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  // For a TwiML <Dial> call, the Voice SDK CallSid identifies the parent leg.
+  // The child leg contains the actual PSTN destination and billable duration.
+  const childCalls = await client.calls.list({
+    parentCallSid: providerCallId,
+    limit: 50,
+  });
+
+  const matchingLegs = childCalls.filter((call) =>
+    call.parentCallSid === providerCallId &&
+    call.status === "completed" &&
+    normalizeNigerianNumber(call.to) === destinationNumber
+  );
+
+  if (matchingLegs.length === 0) {
+    const error = new Error("No completed Twilio PSTN call leg matches this destination.");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  // A single TwiML Dial normally creates one matching child. If Twilio returns
+  // more than one, choose the latest completed leg rather than summing retries.
+  matchingLegs.sort((a, b) =>
+    new Date(b.dateUpdated || b.dateCreated).getTime() -
+    new Date(a.dateUpdated || a.dateCreated).getTime()
+  );
+
+  const dialLeg = matchingLegs[0];
+  const duration = Number(dialLeg.duration);
+
+  if (!Number.isInteger(duration) || duration <= 0) {
+    const error = new Error("Twilio did not return a positive completed-call duration.");
+    error.statusCode = 422;
+    throw error;
+  }
+
+  return {
+    durationSeconds: duration,
+    providerCallId: dialLeg.sid,
+  };
+}
 
 router.post(
   "/wallet/charge",
   async (req, res) => {
-    const {
-      call_log_id,
-      destination_number,
-      duration_seconds,
-      provider_call_id,
-    } = req.body;
+    const { call_log_id, provider_call_id } = req.body;
+    const userId = req.authUserId;
 
-    const userId =
-      req.authUserId;
-
-    if (
-      !call_log_id ||
-      !destination_number ||
-      duration_seconds ===
-        undefined
-    ) {
+    if (!call_log_id || !provider_call_id) {
       return res.status(400).json({
-        error:
-          "call_log_id, destination_number and duration_seconds are required.",
-      });
-    }
-
-    const duration =
-      Number(duration_seconds);
-
-    if (
-      !Number.isFinite(duration) ||
-      duration < 0
-    ) {
-      return res.status(400).json({
-        error:
-          "duration_seconds must be a valid non-negative number.",
+        charged: false,
+        error: "call_log_id and provider_call_id are required.",
       });
     }
 
     try {
-      // --------------------------------------------------------
-      // Idempotency check
-      // --------------------------------------------------------
+      // Idempotency check first. A call_log_id must never reveal another
+      // account's charge or be reused to claim another user's billing result.
+      const existing = await pool.query(
+        `SELECT *
+         FROM call_charges
+         WHERE call_log_id = $1`,
+        [String(call_log_id)]
+      );
 
-      const existing =
-        await pool.query(
-          `
-            SELECT *
-            FROM call_charges
-            WHERE call_log_id = $1
-          `,
-          [call_log_id]
-        );
-
-      if (
-        existing.rows.length > 0
-      ) {
-        const charge =
-          existing.rows[0];
+      if (existing.rows.length > 0) {
+        const charge = existing.rows[0];
+        if (charge.user_id !== userId) {
+          return res.status(403).json({
+            charged: false,
+            error: "Call charge does not belong to this account.",
+          });
+        }
 
         return res.json({
-          charged: false,
+          charged: true,
           idempotent: true,
-          cost: Number(
-            charge.amount
-          ),
-          billedMinutes:
-            Number(
-              charge.billed_minutes
-            ),
-          ratePerMinute:
-            Number(
-              charge.rate_per_minute
-            ),
-          network:
-            charge.destination_network,
+          cost: Number(charge.amount),
+          billedMinutes: Number(charge.billed_minutes),
+          ratePerMinute: Number(charge.rate_per_minute),
+          network: charge.destination_network,
         });
       }
 
-      // --------------------------------------------------------
-      // Find rate
-      // --------------------------------------------------------
+      // Read the CallLog using the authenticated Base44 session. Do not trust
+      // the browser's destination, duration, owner, or call type.
+      const callLog = await req.base44Client.entities.CallLog.get(String(call_log_id));
 
-      const network =
-        detectNetwork(
-          destination_number
-        );
+      if (!callLog || callLog.user_id !== userId) {
+        return res.status(403).json({
+          charged: false,
+          error: "Call log does not belong to this account.",
+        });
+      }
 
-      const rate =
-        await getRateForNetwork(
-          req.base44Client,
-          network
-        );
+      if (
+        callLog.call_type !== "external" ||
+        callLog.direction !== "outgoing" ||
+        callLog.call_status !== "completed" ||
+        callLog.status !== "completed" ||
+        String(callLog.provider_call_id || "") !== String(provider_call_id)
+      ) {
+        return res.status(400).json({
+          charged: false,
+          error: "Call log is not a completed, eligible outgoing Twilio call.",
+        });
+      }
+
+      const destinationNumber = normalizeNigerianNumber(
+        callLog.destination_number || callLog.phone_number
+      );
+
+      if (!destinationNumber) {
+        return res.status(400).json({
+          charged: false,
+          error: "Call log does not contain a valid Nigerian destination number.",
+        });
+      }
+
+      // Duration and billable child CallSid come only from Twilio REST.
+      const verifiedCall = await getVerifiedPstnCall({
+        providerCallId: String(provider_call_id),
+        user: req.authUser,
+        destinationNumber,
+      });
+      // A Twilio PSTN child leg may only be charged once, even if duplicate CallLogs are created.
+      const existingProviderCharge = await pool.query(
+        'SELECT * FROM call_charges WHERE provider_call_id = $1',
+        [verifiedCall.providerCallId]
+      );
+      if (existingProviderCharge.rows.length > 0) {
+        const charge = existingProviderCharge.rows[0];
+        if (charge.user_id !== userId) {
+          return res.status(403).json({ charged: false, error: 'Twilio call charge does not belong to this account.' });
+        }
+        return res.json({
+          charged: true, idempotent: true, cost: Number(charge.amount),
+          billedMinutes: Number(charge.billed_minutes),
+          ratePerMinute: Number(charge.rate_per_minute),
+          network: charge.destination_network,
+          durationSeconds: Number(charge.duration_seconds),
+        });
+      }
+
+      const duration = verifiedCall.durationSeconds;
+
+      const network = detectNetwork(destinationNumber);
+      const rate = await getRateForNetwork(req.base44Client, network);
 
       if (!rate) {
         return res.status(400).json({
           charged: false,
-          error:
-            `No rate configured for ${network}.`,
+          error: `No rate configured for ${network}.`,
         });
       }
 
-      const ratePerMinute =
-        Number(
-          rate.rate_per_minute
-        );
+      const ratePerMinute = Number(rate.rate_per_minute);
+      const billedMinutes = calculateBilledMinutes(duration);
+      const cost = calculateCost(billedMinutes, ratePerMinute);
 
-      const billedMinutes =
-        calculateBilledMinutes(
-          duration
-        );
-
-      const cost =
-        calculateCost(
-          billedMinutes,
-          ratePerMinute
-        );
-
-      if (
-        billedMinutes <= 0 ||
-        cost <= 0
-      ) {
+      if (billedMinutes <= 0 || cost <= 0) {
         return res.json({
           charged: false,
           cost: 0,
-          reason:
-            "No chargeable duration.",
+          reason: "No chargeable duration.",
         });
       }
 
       const chargeId =
-        "chg_" +
-        Date.now() +
-        "_" +
-        Math.random()
-          .toString(36)
-          .slice(2, 10);
-
-      // --------------------------------------------------------
-      // Atomic deduction
-      // --------------------------------------------------------
-
-      const client =
-        await pool.connect();
+        "chg_" + Date.now() + "_" + Math.random().toString(36).slice(2, 10);
+      const client = await pool.connect();
 
       try {
-        await client.query(
-          "BEGIN"
-        );
+        await client.query("BEGIN");
 
         await client.query(
-          `
-            INSERT INTO wallets (
-              user_id,
-              balance
-            )
-            VALUES ($1, 0)
-            ON CONFLICT (user_id)
-            DO NOTHING
-          `,
+          `INSERT INTO wallets (user_id, balance)
+           VALUES ($1, 0)
+           ON CONFLICT (user_id) DO NOTHING`,
           [userId]
         );
 
-        const deductResult =
-          await client.query(
-            `
-              UPDATE wallets
-              SET
-                balance = balance - $1,
-                updated_at = NOW()
-              WHERE user_id = $2
-                AND balance >= $1
-            `,
-            [cost, userId]
-          );
+        const deductResult = await client.query(
+          `UPDATE wallets
+           SET balance = balance - $1, updated_at = NOW()
+           WHERE user_id = $2 AND balance >= $1`,
+          [cost, userId]
+        );
 
-        if (
-          deductResult.rowCount !==
-          1
-        ) {
-          await client.query(
-            "ROLLBACK"
-          );
-
+        if (deductResult.rowCount !== 1) {
+          await client.query("ROLLBACK");
           return res.json({
             charged: false,
-            reason:
-              "Insufficient balance.",
+            reason: "Insufficient balance.",
             cost,
             network,
             ratePerMinute,
@@ -1184,95 +1328,52 @@ router.post(
         }
 
         await client.query(
-          `
-            INSERT INTO call_charges (
-              id,
-              user_id,
-              call_log_id,
-              destination_number,
-              destination_network,
-              duration_seconds,
-              billed_minutes,
-              rate_per_minute,
-              amount,
-              provider,
-              provider_call_id
-            )
-            VALUES (
-              $1,
-              $2,
-              $3,
-              $4,
-              $5,
-              $6,
-              $7,
-              $8,
-              $9,
-              $10,
-              $11
-            )
-          `,
+          `INSERT INTO call_charges (
+             id, user_id, call_log_id, destination_number,
+             destination_network, duration_seconds, billed_minutes,
+             rate_per_minute, amount, provider, provider_call_id
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
           [
             chargeId,
             userId,
-            call_log_id,
-            destination_number,
+            String(call_log_id),
+            destinationNumber,
             network,
             duration,
             billedMinutes,
             ratePerMinute,
             cost,
             "twilio",
-            provider_call_id ||
-              null,
+            verifiedCall.providerCallId,
           ]
         );
 
-        await client.query(
-          "COMMIT"
-        );
+        await client.query("COMMIT");
       } catch (error) {
-        await client.query(
-          "ROLLBACK"
-        );
+        await client.query("ROLLBACK");
 
-        if (
-          error.code ===
-          "23505"
-        ) {
-          const existing2 =
-            await pool.query(
-              `
-                SELECT *
-                FROM call_charges
-                WHERE call_log_id = $1
-              `,
-              [call_log_id]
-            );
+        if (error.code === "23505") {
+          const existingAfterRace = await pool.query(
+            'SELECT * FROM call_charges WHERE call_log_id = $1 OR provider_call_id = $2 ORDER BY CASE WHEN call_log_id = $1 THEN 0 ELSE 1 END LIMIT 1',
+            [String(call_log_id), verifiedCall.providerCallId]
+          );
 
-          if (
-            existing2.rows.length >
-            0
-          ) {
-            const charge =
-              existing2.rows[0];
-
+          if (existingAfterRace.rows.length > 0) {
+            const charge = existingAfterRace.rows[0];
+            if (charge.user_id !== userId) {
+              return res.status(403).json({
+                charged: false,
+                error: "Call charge does not belong to this account.",
+              });
+            }
             return res.json({
-              charged: false,
+              charged: true,
               idempotent: true,
-              cost: Number(
-                charge.amount
-              ),
-              billedMinutes:
-                Number(
-                  charge.billed_minutes
-                ),
-              ratePerMinute:
-                Number(
-                  charge.rate_per_minute
-                ),
-              network:
-                charge.destination_network,
+              cost: Number(charge.amount),
+              billedMinutes: Number(charge.billed_minutes),
+              ratePerMinute: Number(charge.rate_per_minute),
+              network: charge.destination_network,
             });
           }
         }
@@ -1282,37 +1383,28 @@ router.post(
         client.release();
       }
 
-      const balanceResult =
-        await pool.query(
-          `
-            SELECT balance
-            FROM wallets
-            WHERE user_id = $1
-          `,
-          [userId]
-        );
+      const balanceResult = await pool.query(
+        `SELECT balance FROM wallets WHERE user_id = $1`,
+        [userId]
+      );
 
       return res.json({
         charged: true,
         cost,
-        newBalance: Number(
-          balanceResult.rows[0]
-            ?.balance || 0
-        ),
+        newBalance: Number(balanceResult.rows[0]?.balance || 0),
         billedMinutes,
         ratePerMinute,
         network,
+        durationSeconds: duration,
       });
     } catch (error) {
-      console.error(
-        "[wallet/charge] Error:",
-        error
-      );
-
-      return res.status(500).json({
+      const statusCode = Number(error.statusCode) || 500;
+      console.error("[wallet/charge] Error:", error.message || error);
+      return res.status(statusCode).json({
         charged: false,
-        error:
-          "Could not charge wallet.",
+        error: statusCode >= 500
+          ? "Could not verify and charge the completed call."
+          : error.message,
       });
     }
   }
@@ -1368,7 +1460,28 @@ router.get(
         [req.authUserId, limit]
       );
 
+      const adjustmentsResult = await pool.query(
+        `SELECT id, amount, reason, admin_user_id, adjustment_ref, currency, created_at
+         FROM wallet_adjustments
+         WHERE user_id = $1
+         ORDER BY created_at DESC
+         LIMIT $2`,
+        [req.authUserId, limit]
+      );
+
       const transactions = [
+        ...adjustmentsResult.rows.map((adjustment) => ({
+          id: `adjustment-${adjustment.id}`,
+          type: "admin_adjustment",
+          amount: Number(adjustment.amount),
+          currency: adjustment.currency || "NGN",
+          status: "successful",
+          description: adjustment.reason,
+          payment_method: "Admin adjustment",
+          adjustment_ref: adjustment.adjustment_ref,
+          admin_user_id: adjustment.admin_user_id,
+          created_at: adjustment.created_at,
+        })),
         ...creditsResult.rows.map((credit) => ({
           id: `funding-${credit.id}`,
           type: "funding",
@@ -1413,6 +1526,498 @@ router.get(
       return res.status(500).json({
         error: "Could not load wallet transactions.",
       });
+    }
+  }
+);
+
+// ============================================================
+// GET /wallet/admin/revenue
+// Admin revenue is derived only from successful authoritative call charges.
+// Browser CallLog.cost values are deliberately excluded.
+// ============================================================
+
+router.get(
+  "/wallet/admin/revenue",
+  async (req, res) => {
+    if (req.authUser?.role !== "admin") {
+      return res.status(403).json({ error: "Admin access required." });
+    }
+
+    try {
+      const [totalsResult, dailyResult] = await Promise.all([
+        pool.query(
+          `SELECT
+             COUNT(*)::integer AS charged_calls,
+             COALESCE(SUM(amount), 0)::numeric(14,2) AS total_revenue
+           FROM call_charges
+           WHERE status = 'successful'`
+        ),
+        pool.query(
+          `SELECT
+             (created_at AT TIME ZONE 'UTC')::date::text AS date,
+             COUNT(*)::integer AS charged_calls,
+             COALESCE(SUM(amount), 0)::numeric(14,2) AS revenue
+           FROM call_charges
+           WHERE status = 'successful'
+             AND created_at >= NOW() - INTERVAL '13 days'
+           GROUP BY (created_at AT TIME ZONE 'UTC')::date
+           ORDER BY (created_at AT TIME ZONE 'UTC')::date ASC`
+        ),
+      ]);
+
+      const totals = totalsResult.rows[0] || {};
+      const totalRevenue = Number(totals.total_revenue || 0);
+      const chargedCalls = Number(totals.charged_calls || 0);
+
+      return res.json({
+        currency: "NGN",
+        totalRevenue,
+        chargedCalls,
+        averageRevenuePerCall: chargedCalls ? totalRevenue / chargedCalls : 0,
+        daily: dailyResult.rows.map((row) => ({
+          date: row.date,
+          revenue: Number(row.revenue || 0),
+          chargedCalls: Number(row.charged_calls || 0),
+        })),
+        source: "call_charges",
+      });
+    } catch (error) {
+      console.error("[wallet/admin/revenue] Error:", error.message || error);
+      return res.status(500).json({ error: "Could not load authoritative revenue." });
+    }
+  }
+);
+
+// ============================================================
+// GET /wallet/admin/reconciliation
+// Read-only reconciliation of wallet balances against migrated opening
+// balances, successful funding credits, and successful call charges.
+// ============================================================
+
+router.get(
+  "/wallet/admin/reconciliation",
+  async (req, res) => {
+    if (req.authUser?.role !== "admin") {
+      return res.status(403).json({ error: "Admin access required." });
+    }
+
+    try {
+      const [summaryResult, mismatchResult, pendingResult] = await Promise.all([
+        pool.query(
+          `WITH user_ids AS (
+             SELECT user_id FROM wallets
+             UNION SELECT user_id FROM migration_audit
+             UNION SELECT user_id FROM funding_credits
+             UNION SELECT user_id FROM call_charges
+             UNION SELECT user_id FROM wallet_adjustments
+           ),
+           credits AS (
+             SELECT user_id, SUM(amount) AS amount
+             FROM funding_credits WHERE status = 'successful'
+             GROUP BY user_id
+           ),
+           charges AS (
+             SELECT user_id, SUM(amount) AS amount
+             FROM call_charges WHERE status = 'successful'
+             GROUP BY user_id
+           ),
+           adjustments AS (
+             SELECT user_id, SUM(amount) AS amount
+             FROM wallet_adjustments
+             GROUP BY user_id
+           ),
+           balances AS (
+             SELECT ids.user_id,
+                    COALESCE(w.balance, 0) AS actual_balance,
+                    COALESCE(m.migrated_pg_balance, 0)
+                      + COALESCE(c.amount, 0)
+                      - COALESCE(ch.amount, 0)
+                      + COALESCE(a.amount, 0) AS expected_balance,
+                    (w.user_id IS NULL) AS missing_wallet
+             FROM user_ids ids
+             LEFT JOIN wallets w ON w.user_id = ids.user_id
+             LEFT JOIN migration_audit m
+               ON m.user_id = ids.user_id AND m.status = 'migrated'
+             LEFT JOIN credits c ON c.user_id = ids.user_id
+             LEFT JOIN charges ch ON ch.user_id = ids.user_id
+             LEFT JOIN adjustments a ON a.user_id = ids.user_id
+           )
+           SELECT COUNT(*)::integer AS accounts_checked,
+                  COUNT(*) FILTER (
+                    WHERE ABS(actual_balance - expected_balance) > 0.01
+                  )::integer AS mismatch_count,
+                  COUNT(*) FILTER (
+                    WHERE missing_wallet AND expected_balance > 0.01
+                  )::integer AS missing_wallet_count,
+                  COALESCE(SUM(actual_balance), 0)::numeric(14,2) AS actual_total,
+                  COALESCE(SUM(expected_balance), 0)::numeric(14,2) AS expected_total
+           FROM balances`
+        ),
+        pool.query(
+          `WITH user_ids AS (
+             SELECT user_id FROM wallets
+             UNION SELECT user_id FROM migration_audit
+             UNION SELECT user_id FROM funding_credits
+             UNION SELECT user_id FROM call_charges
+             UNION SELECT user_id FROM wallet_adjustments
+           ),
+           credits AS (
+             SELECT user_id, SUM(amount) AS amount
+             FROM funding_credits WHERE status = 'successful'
+             GROUP BY user_id
+           ),
+           charges AS (
+             SELECT user_id, SUM(amount) AS amount
+             FROM call_charges WHERE status = 'successful'
+             GROUP BY user_id
+           ),
+           adjustments AS (
+             SELECT user_id, SUM(amount) AS amount
+             FROM wallet_adjustments
+             GROUP BY user_id
+           )
+           SELECT ids.user_id,
+                  COALESCE(w.balance, 0)::numeric(14,2) AS actual_balance,
+                  (COALESCE(m.migrated_pg_balance, 0)
+                    + COALESCE(c.amount, 0)
+                    - COALESCE(ch.amount, 0)
+                    + COALESCE(a.amount, 0))::numeric(14,2) AS expected_balance,
+                  (w.user_id IS NULL) AS missing_wallet
+           FROM user_ids ids
+           LEFT JOIN wallets w ON w.user_id = ids.user_id
+           LEFT JOIN migration_audit m
+             ON m.user_id = ids.user_id AND m.status = 'migrated'
+           LEFT JOIN credits c ON c.user_id = ids.user_id
+           LEFT JOIN charges ch ON ch.user_id = ids.user_id
+           LEFT JOIN adjustments a ON a.user_id = ids.user_id
+           WHERE ABS(COALESCE(w.balance, 0) -
+             (COALESCE(m.migrated_pg_balance, 0)
+              + COALESCE(c.amount, 0)
+              - COALESCE(ch.amount, 0)
+              + COALESCE(a.amount, 0))) > 0.01
+              OR (w.user_id IS NULL AND
+                (COALESCE(m.migrated_pg_balance, 0)
+                 + COALESCE(c.amount, 0)
+                 - COALESCE(ch.amount, 0)
+                 + COALESCE(a.amount, 0)) > 0.01)
+           ORDER BY ABS(COALESCE(w.balance, 0) -
+             (COALESCE(m.migrated_pg_balance, 0)
+              + COALESCE(c.amount, 0)
+              - COALESCE(ch.amount, 0)
+              + COALESCE(a.amount, 0))) DESC
+           LIMIT 100`
+        ),
+        pool.query(
+          `SELECT COUNT(*)::integer AS pending_count,
+                  COALESCE(SUM(amount), 0)::numeric(14,2) AS pending_amount
+           FROM payment_intents
+           WHERE status = 'pending'`
+        ),
+      ]);
+
+      const summary = summaryResult.rows[0] || {};
+      const pending = pendingResult.rows[0] || {};
+      return res.json({
+        currency: "NGN",
+        accountsChecked: Number(summary.accounts_checked || 0),
+        mismatchCount: Number(summary.mismatch_count || 0),
+        missingWalletCount: Number(summary.missing_wallet_count || 0),
+        actualWalletTotal: Number(summary.actual_total || 0),
+        expectedWalletTotal: Number(summary.expected_total || 0),
+        pendingPayments: {
+          count: Number(pending.pending_count || 0),
+          amount: Number(pending.pending_amount || 0),
+          note: "Pending intents are not treated as wallet credits.",
+        },
+        mismatches: mismatchResult.rows.map((row) => ({
+          userId: row.user_id,
+          actualBalance: Number(row.actual_balance || 0),
+          expectedBalance: Number(row.expected_balance || 0),
+          missingWallet: row.missing_wallet === true,
+        })),
+        source: "neon_wallets_funding_credits_call_charges_wallet_adjustments_migration_audit",
+      });
+    } catch (error) {
+      console.error("[wallet/admin/reconciliation] Error:", error.message || error);
+      return res.status(500).json({ error: "Could not reconcile wallet balances." });
+    }
+  }
+);
+
+// ============================================================
+// ADMIN WALLET ADJUSTMENT
+// Adjustments are ledgered and applied atomically; never write Base44 balance.
+// ============================================================
+
+router.post(
+  "/wallet/admin/adjust",
+  createRateLimiter({
+    windowMs: 10 * 60 * 1000,
+    max: 20,
+    key: (req) => req.authUserId || req.ip,
+    message: "Too many wallet adjustment attempts.",
+  }),
+  async (req, res) => {
+    if (req.authUser?.role !== "admin") {
+      return res.status(403).json({ error: "Admin access required." });
+    }
+
+    const userId = String(req.body.user_id || "").trim();
+    const adjustmentRef = String(req.body.adjustment_ref || "").trim();
+    const reason = String(req.body.reason || "").trim();
+    const amount = Number(req.body.amount);
+
+    if (!userId || !/^[A-Za-z0-9_-]{8,100}$/.test(adjustmentRef)) {
+      return res.status(400).json({
+        adjusted: false,
+        error: "user_id and a valid adjustment_ref are required.",
+      });
+    }
+    if (
+      !Number.isFinite(amount) ||
+      amount === 0 ||
+      Math.abs(amount) > 1000000 ||
+      Math.abs(amount * 100 - Math.round(amount * 100)) > 0.000001
+    ) {
+      return res.status(400).json({
+        adjusted: false,
+        error: "amount must be a non-zero NGN value with at most two decimal places, up to ₦1,000,000.",
+      });
+    }
+    if (reason.length < 3 || reason.length > 500) {
+      return res.status(400).json({
+        adjusted: false,
+        error: "A reason between 3 and 500 characters is required.",
+      });
+    }
+
+    try {
+      const targetUser = await req.base44Client.entities.User.get(userId);
+      if (!targetUser?.id) {
+        return res.status(404).json({ adjusted: false, error: "Target user was not found." });
+      }
+
+      await ensureWallet(userId);
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+
+        // Lock the wallet before checking the idempotency key so concurrent
+        // adjustments for the same account serialize safely.
+        const walletResult = await client.query(
+          "SELECT balance FROM wallets WHERE user_id = $1 FOR UPDATE",
+          [userId]
+        );
+        const existingResult = await client.query(
+          "SELECT * FROM wallet_adjustments WHERE adjustment_ref = $1",
+          [adjustmentRef]
+        );
+
+        if (existingResult.rows.length > 0) {
+          const existing = existingResult.rows[0];
+          await client.query("ROLLBACK");
+          if (
+            existing.user_id !== userId ||
+            existing.admin_user_id !== req.authUserId ||
+            Number(existing.amount) !== amount ||
+            existing.reason !== reason
+          ) {
+            return res.status(409).json({
+              adjusted: false,
+              error: "This adjustment reference has already been used for a different adjustment.",
+            });
+          }
+          const current = await pool.query(
+            "SELECT balance FROM wallets WHERE user_id = $1",
+            [userId]
+          );
+          return res.json({
+            adjusted: true,
+            idempotent: true,
+            amount,
+            newBalance: Number(current.rows[0]?.balance || 0),
+            currency: "NGN",
+          });
+        }
+
+        const currentBalance = Number(walletResult.rows[0]?.balance || 0);
+        const newBalance = Number((currentBalance + amount).toFixed(2));
+        if (newBalance < 0) {
+          await client.query("ROLLBACK");
+          return res.status(409).json({
+            adjusted: false,
+            error: "Adjustment would make the wallet balance negative.",
+            currentBalance,
+          });
+        }
+
+        await client.query(
+          `INSERT INTO wallet_adjustments (
+             id, adjustment_ref, user_id, admin_user_id, amount, reason
+           ) VALUES ($1, $2, $3, $4, $5, $6)`,
+          [
+            "wa_" + Date.now() + "_" + Math.random().toString(36).slice(2, 10),
+            adjustmentRef,
+            userId,
+            req.authUserId,
+            amount,
+            reason,
+          ]
+        );
+
+        await client.query(
+          "UPDATE wallets SET balance = $1, updated_at = NOW() WHERE user_id = $2",
+          [newBalance, userId]
+        );
+        await client.query("COMMIT");
+
+        return res.json({
+          adjusted: true,
+          idempotent: false,
+          amount,
+          newBalance,
+          currency: "NGN",
+        });
+      } catch (error) {
+        await client.query("ROLLBACK").catch(() => {});
+        if (error.code === "23505") {
+          const existing = await pool.query(
+            "SELECT user_id, admin_user_id, amount, reason FROM wallet_adjustments WHERE adjustment_ref = $1",
+            [adjustmentRef]
+          );
+          const row = existing.rows[0];
+          if (
+            row &&
+            row.user_id === userId &&
+            row.admin_user_id === req.authUserId &&
+            Number(row.amount) === amount &&
+            row.reason === reason
+          ) {
+            const current = await pool.query(
+              "SELECT balance FROM wallets WHERE user_id = $1",
+              [userId]
+            );
+            return res.json({
+              adjusted: true,
+              idempotent: true,
+              amount,
+              newBalance: Number(current.rows[0]?.balance || 0),
+              currency: "NGN",
+            });
+          }
+          return res.status(409).json({
+            adjusted: false,
+            error: "This adjustment reference has already been used.",
+          });
+        }
+        throw error;
+      } finally {
+        client.release();
+      }
+    } catch (error) {
+      console.error("[wallet/admin/adjust] Error:", error.message || error);
+      return res.status(500).json({ adjusted: false, error: "Could not apply wallet adjustment." });
+    }
+  }
+);
+
+// ============================================================
+// GET /wallet/admin/call-sessions
+// Server-side Twilio lifecycle records, including external calls that
+// may have ended after the browser closed before submitting a charge.
+// ============================================================
+
+router.get(
+  "/wallet/admin/call-sessions",
+  async (req, res) => {
+    if (req.authUser?.role !== "admin") {
+      return res.status(403).json({ error: "Admin access required." });
+    }
+    const parsedLimit = Number.parseInt(req.query.limit, 10);
+    const limit = Number.isInteger(parsedLimit)
+      ? Math.min(200, Math.max(1, parsedLimit))
+      : 100;
+    try {
+      const result = await pool.query(
+        `SELECT s.call_sid, s.caller_user_id, s.caller_identity,
+                s.destination, s.call_type, s.status, s.dial_call_sid,
+                s.dial_status, s.duration_seconds, s.created_at, s.ended_at,
+                c.amount AS charged_amount,
+                CASE
+                  WHEN c.id IS NOT NULL THEN 'charged'
+                  WHEN s.call_type = 'external' AND s.dial_status = 'completed' THEN 'not_charged'
+                  ELSE 'not_billable'
+                END AS billing_status
+         FROM voice_call_sessions s
+         LEFT JOIN call_charges c ON c.provider_call_id = s.dial_call_sid
+         ORDER BY s.created_at DESC
+         LIMIT $1`,
+        [limit]
+      );
+      return res.json({
+        calls: result.rows.map((row) => ({
+          callSid: row.call_sid,
+          callerUserId: row.caller_user_id,
+          callerIdentity: row.caller_identity,
+          destination: row.destination,
+          callType: row.call_type,
+          status: row.status,
+          dialCallSid: row.dial_call_sid,
+          dialStatus: row.dial_status,
+          durationSeconds: row.duration_seconds === null ? null : Number(row.duration_seconds),
+          chargedAmount: row.charged_amount === null ? null : Number(row.charged_amount),
+          billingStatus: row.billing_status,
+          createdAt: row.created_at,
+          endedAt: row.ended_at,
+        })),
+      });
+    } catch (error) {
+      console.error("[wallet/admin/call-sessions] Error:", error.message || error);
+      return res.status(500).json({ error: "Could not load server-side call sessions." });
+    }
+  }
+);
+
+// ============================================================
+// GET /wallet/admin/adjustments
+// Returns the immutable adjustment audit trail for finance administrators.
+// ============================================================
+
+router.get(
+  "/wallet/admin/adjustments",
+  async (req, res) => {
+    if (req.authUser?.role !== "admin") {
+      return res.status(403).json({ error: "Admin access required." });
+    }
+    const parsedLimit = Number.parseInt(req.query.limit, 10);
+    const limit = Number.isInteger(parsedLimit)
+      ? Math.min(100, Math.max(1, parsedLimit))
+      : 50;
+    try {
+      const result = await pool.query(
+        `SELECT id, adjustment_ref, user_id, admin_user_id,
+                amount, reason, currency, created_at
+         FROM wallet_adjustments
+         ORDER BY created_at DESC
+         LIMIT $1`,
+        [limit]
+      );
+      return res.json({
+        adjustments: result.rows.map((row) => ({
+          id: row.id,
+          adjustmentRef: row.adjustment_ref,
+          userId: row.user_id,
+          adminUserId: row.admin_user_id,
+          amount: Number(row.amount),
+          reason: row.reason,
+          currency: row.currency,
+          createdAt: row.created_at,
+        })),
+        currency: "NGN",
+      });
+    } catch (error) {
+      console.error("[wallet/admin/adjustments] Error:", error.message || error);
+      return res.status(500).json({ error: "Could not load wallet adjustments." });
     }
   }
 );

@@ -42,6 +42,7 @@ async function initPrivateSchema() {
   );
   await pool.query("CREATE INDEX IF NOT EXISTS idx_private_calls_caller_created ON private_call_sessions(caller_user_id,created_at DESC)");
   await pool.query("CREATE INDEX IF NOT EXISTS idx_private_calls_receiver_created ON private_call_sessions(receiver_user_id,created_at DESC)");
+  await pool.query("ALTER TABLE private_call_sessions ADD COLUMN IF NOT EXISTS duration_seconds INTEGER");
   await pool.query(
     "CREATE TABLE IF NOT EXISTS private_call_signals (" +
     "id BIGINT PRIMARY KEY, call_id UUID NOT NULL REFERENCES private_call_sessions(call_id) ON DELETE CASCADE, " +
@@ -97,7 +98,8 @@ async function expireStaleCalls() {
     "WHERE status='ringing' AND created_at <= NOW() - INTERVAL '45 seconds'"
   );
   await pool.query(
-    "UPDATE private_call_sessions SET status='failed',ended_at=NOW() " +
+    "UPDATE private_call_sessions SET status='failed',ended_at=NOW(), " +
+    "duration_seconds=GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (NOW()-answered_at)))::INTEGER) " +
     "WHERE status='accepted' AND answered_at <= NOW() - INTERVAL '4 hours'"
   );
 }
@@ -192,7 +194,7 @@ async function getOrCreatePrivateIdentity(userId, displayName) {
 
 async function loadCall(callId) {
   const result = await pool.query(
-    "SELECT c.call_id,c.caller_user_id,c.receiver_user_id,c.status,c.created_at,c.answered_at,c.ended_at, " +
+    "SELECT c.call_id,c.caller_user_id,c.receiver_user_id,c.status,c.created_at,c.answered_at,c.ended_at,c.duration_seconds, " +
     "ci.gc_id AS caller_gc_id,ri.gc_id AS receiver_gc_id,cd.display_name AS caller_name,rd.display_name AS receiver_name " +
     "FROM private_call_sessions c " +
     "JOIN private_identities ci ON ci.user_id=c.caller_user_id " +
@@ -217,6 +219,7 @@ function callView(row, userId) {
     createdAt: row.created_at,
     answeredAt: row.answered_at,
     endedAt: row.ended_at,
+    durationSeconds: row.duration_seconds === null ? null : Number(row.duration_seconds),
   };
 }
 
@@ -386,7 +389,7 @@ router.get("/private/calls", async (req, res) => {
   const limit = Number.isInteger(parsedLimit) ? Math.min(100, Math.max(1, parsedLimit)) : 50;
   try {
     const result = await pool.query(
-      "SELECT c.call_id,c.caller_user_id,c.receiver_user_id,c.status,c.created_at,c.answered_at,c.ended_at, " +
+      "SELECT c.call_id,c.caller_user_id,c.receiver_user_id,c.status,c.created_at,c.answered_at,c.ended_at,c.duration_seconds, " +
       "ci.gc_id AS caller_gc_id,ri.gc_id AS receiver_gc_id,cd.display_name AS caller_name,rd.display_name AS receiver_name " +
       "FROM private_call_sessions c " +
       "JOIN private_identities ci ON ci.user_id=c.caller_user_id " +
@@ -465,7 +468,8 @@ router.post("/private/calls/:callId/missed", async (req, res) => {
 router.post("/private/calls/:callId/end", async (req, res) => {
   try {
     const result = await pool.query(
-      "UPDATE private_call_sessions SET status='ended',ended_at=NOW(),ended_by_user_id=$2 " +
+      "UPDATE private_call_sessions SET status='ended',ended_at=NOW(),ended_by_user_id=$2, " +
+      "duration_seconds=CASE WHEN answered_at IS NULL THEN 0 ELSE GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (NOW()-answered_at)))::INTEGER) END " +
       "WHERE call_id=$1 AND (caller_user_id=$2 OR receiver_user_id=$2) " +
       "AND status IN ('ringing','accepted') RETURNING call_id",
       [req.params.callId, req.authUserId]
@@ -480,7 +484,8 @@ router.post("/private/calls/:callId/end", async (req, res) => {
 router.post("/private/calls/:callId/failed", async (req, res) => {
   try {
     const result = await pool.query(
-      "UPDATE private_call_sessions SET status='failed',ended_at=NOW(),ended_by_user_id=$2 " +
+      "UPDATE private_call_sessions SET status='failed',ended_at=NOW(),ended_by_user_id=$2, " +
+      "duration_seconds=CASE WHEN answered_at IS NULL THEN 0 ELSE GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (NOW()-answered_at)))::INTEGER) END " +
       "WHERE call_id=$1 AND (caller_user_id=$2 OR receiver_user_id=$2) " +
       "AND status IN ('ringing','accepted') RETURNING call_id",
       [req.params.callId, req.authUserId]

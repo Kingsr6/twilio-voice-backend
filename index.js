@@ -75,6 +75,22 @@ const voiceIdentitySchemaReady = identityPool.query(`
   );
   CREATE INDEX IF NOT EXISTS idx_voice_identities_user_status
     ON voice_identities(user_id, status);
+  CREATE TABLE IF NOT EXISTS voice_call_sessions (
+    call_sid TEXT PRIMARY KEY,
+    caller_user_id TEXT NOT NULL,
+    caller_identity TEXT NOT NULL,
+    destination TEXT NOT NULL,
+    call_type TEXT NOT NULL CHECK (call_type IN ('internal', 'external')),
+    status TEXT NOT NULL DEFAULT 'initiated',
+    dial_call_sid TEXT,
+    dial_status TEXT,
+    duration_seconds INTEGER,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    ended_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  );
+  CREATE INDEX IF NOT EXISTS idx_voice_call_sessions_user_created
+    ON voice_call_sessions(caller_user_id, created_at DESC);
 `).then(() => {
   console.log("[voice] identity authorization schema ready");
 }).then(() => true).catch((error) => {
@@ -297,6 +313,29 @@ function validateTwilioWebhook(req) {
   );
 }
 
+async function createVoiceCallSession({ callSid, callerIdentity, destination, callType }) {
+  if (!/^CA[0-9a-fA-F]{32}$/.test(String(callSid || ""))) {
+    throw new Error("Invalid Twilio parent CallSid.");
+  }
+  const caller = await identityPool.query(
+    `SELECT user_id
+     FROM voice_identities
+     WHERE identity = $1 AND status = 'active'`,
+    [callerIdentity]
+  );
+  if (caller.rows.length !== 1) {
+    throw new Error("Caller identity is not authorized.");
+  }
+  await identityPool.query(
+    `INSERT INTO voice_call_sessions (
+       call_sid, caller_user_id, caller_identity, destination, call_type, status
+     ) VALUES ($1, $2, $3, $4, $5, 'initiated')
+     ON CONFLICT (call_sid) DO NOTHING`,
+    [callSid, caller.rows[0].user_id, callerIdentity, destination, callType]
+  );
+  return caller.rows[0].user_id;
+}
+
 function normalizeNigeriaNumber(value) {
   let number = String(value || "").trim().replace(/[\s().-]/g, "");
 
@@ -329,9 +368,12 @@ app.post("/voice", async (req, res) => {
       return res.type("text/xml").send(twiml.toString());
     }
 
+    const callbackUrl = `${req.protocol}://${req.get("host")}/voice/dial-status`;
     const dial = twiml.dial({
       callerId,
       answerOnBridge: true,
+      action: callbackUrl,
+      method: "POST",
     });
 
     if (to.startsWith("client:")) {
@@ -369,14 +411,34 @@ app.post("/voice", async (req, res) => {
           twiml.say("This internal call is not authorized or the user is unavailable.");
           twiml.hangup();
         } else {
+          const callerUserId = await createVoiceCallSession({
+            callSid: req.body.CallSid,
+            callerIdentity,
+            destination: `client:${clientId}`,
+            callType: "internal",
+          });
           dial.client(clientId);
         }
       }
     } else {
       const nigeriaNumber = normalizeNigeriaNumber(to);
+      const callerIdentity = from.startsWith("client:")
+        ? from.slice("client:".length).trim()
+        : "";
+
       if (!nigeriaNumber) {
         twiml.say("Only Nigerian destination numbers are supported.");
+        twiml.hangup();
+      } else if (!callerIdentity) {
+        twiml.say("This call is not authorized.");
+        twiml.hangup();
       } else {
+        await createVoiceCallSession({
+          callSid: req.body.CallSid,
+          callerIdentity,
+          destination: nigeriaNumber,
+          callType: "external",
+        });
         dial.number(nigeriaNumber);
       }
     }
@@ -385,6 +447,56 @@ app.post("/voice", async (req, res) => {
   } catch (error) {
     console.error("[voice] Error:", error);
     return res.status(500).type("text/plain").send("Voice processing error.");
+  }
+});
+
+// ============================================================
+// TWILIO DIAL COMPLETION CALLBACK
+// Persists call outcome independently of the browser lifecycle.
+// ============================================================
+
+app.post("/voice/dial-status", async (req, res) => {
+  try {
+    if (!validateTwilioWebhook(req)) {
+      return res.status(403).type("text/plain").send("Invalid Twilio signature.");
+    }
+    if (!(await voiceIdentitySchemaReady)) {
+      return res.status(503).type("text/plain").send("Call lifecycle storage is unavailable.");
+    }
+
+    const parentCallSid = String(req.body.CallSid || "").trim();
+    const dialCallSid = String(req.body.DialCallSid || "").trim();
+    const dialStatus = String(req.body.DialCallStatus || "").trim().toLowerCase();
+    const durationRaw = req.body.DialCallDuration;
+    const duration = durationRaw === undefined || durationRaw === ""
+      ? null
+      : Number(durationRaw);
+
+    if (
+      !/^CA[0-9a-fA-F]{32}$/.test(parentCallSid) ||
+      (dialCallSid && !/^CA[0-9a-fA-F]{32}$/.test(dialCallSid)) ||
+      !/^(completed|busy|no-answer|failed|canceled)$/.test(dialStatus) ||
+      (duration !== null && (!Number.isInteger(duration) || duration < 0))
+    ) {
+      return res.status(400).type("text/plain").send("Invalid call status payload.");
+    }
+
+    await identityPool.query(
+      `UPDATE voice_call_sessions
+       SET dial_call_sid = $1,
+           dial_status = $2,
+           duration_seconds = $3,
+           status = $2,
+           ended_at = NOW(),
+           updated_at = NOW()
+       WHERE call_sid = $4`,
+      [dialCallSid || null, dialStatus, duration, parentCallSid]
+    );
+
+    return res.type("text/xml").send(new twilio.twiml.VoiceResponse().toString());
+  } catch (error) {
+    console.error("[voice/dial-status] Error:", error.message || error);
+    return res.status(500).type("text/plain").send("Could not persist call status.");
   }
 });
 

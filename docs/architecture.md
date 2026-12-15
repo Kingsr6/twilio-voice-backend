@@ -1,0 +1,90 @@
+# GlobalCaller Architecture and Security Notes
+
+## System overview
+
+GlobalCaller separates browser/mobile presentation from authoritative calling, payment, and wallet operations.
+
+- **Client:** Base44 application. It authenticates users and presents the dialer, wallet, admin pages, and private-call interface.
+- **Backend:** Node.js/Express service. It validates Base44 bearer tokens, verifies Twilio webhooks, checks payment transactions, and performs wallet mutations.
+- **Database:** Neon PostgreSQL. It stores wallet balances and ledgers, call sessions, private identities, devices, and private-call signaling.
+- **Voice provider:** Twilio Programmable Voice for PSTN calls and client tokens; Twilio Network Traversal Service can issue ephemeral STUN/TURN credentials for WebRTC.
+- **Payment provider:** Flutterwave checkout and transaction verification.
+
+## Main data flows
+
+### Outbound PSTN call and billing
+
+1. The authenticated client requests a server-side pre-call check.
+2. The backend resolves the destination network and configured rate.
+3. Under a wallet row lock, the backend reserves available whole-minute capacity in `call_billing_sessions`.
+4. The client requests a Twilio Voice access token and connects to the TwiML application.
+5. The signed `POST /voice` webhook verifies the caller identity and binds the reservation to the parent Twilio CallSid.
+6. TwiML dials the normalized Nigerian destination with a time limit derived from the reserved amount.
+7. Twilio calls the signed Dial action callback after the dial completes.
+8. The backend re-fetches the parent call and completed PSTN child leg from Twilio REST, then atomically deducts the wallet and inserts a `call_charges` row.
+9. If the browser also submits a charge request, provider CallSid idempotency prevents a second deduction.
+
+The browser stopwatch is not the financial source of truth. If the browser closes after the call starts, the Twilio callback can still complete billing.
+
+### Wallet funding
+
+1. The authenticated client requests a payment intent.
+2. The backend creates a unique transaction reference bound to the authenticated user and expected NGN amount.
+3. Flutterwave processes checkout.
+4. The backend independently verifies the transaction with Flutterwave.
+5. Only a successful transaction matching the intent reference, amount, currency, and owner can credit the wallet.
+6. Database uniqueness and transaction locks prevent replayed transaction IDs from creating duplicate credits.
+
+### Internal Twilio calls
+
+1. A user requests a voice token through the authenticated backend.
+2. The backend registers the user's permitted identities in `voice_identities`.
+3. The Twilio-signed webhook verifies that both client identities are active before connecting an internal call.
+4. Inbound PSTN-to-client calls are handled separately and require an active destination identity.
+
+### Private WebRTC calls
+
+1. The authenticated user retrieves or allocates a private GlobalCall ID.
+2. The backend resolves the recipient GlobalCall ID; the client does not choose authoritative user UUIDs.
+3. The backend creates a call session and derives the two participants from the server-side record.
+4. Offer, answer, and ICE signaling is accepted only from call participants, with role checks and payload-size limits.
+5. The client can request short-lived Twilio NTS ICE credentials. TURN relay use is optional and incurs usage-based bandwidth charges.
+6. The backend enforces call-state transitions, expires unanswered calls, and records call duration.
+
+## Key data tables
+
+| Area | Tables |
+|---|---|
+| Wallet | `wallets`, `funding_credits`, `call_charges`, `wallet_adjustments`, `payment_intents`, `migration_audit` |
+| PSTN lifecycle | `call_billing_sessions`, `voice_identities`, `voice_call_sessions` |
+| Private calling | `private_identities`, `private_directory`, `private_devices`, `private_call_sessions`, `private_call_signals` |
+
+## Security controls
+
+- Base44 bearer tokens identify users; client-supplied user IDs are not trusted for wallet or private-call authority.
+- Twilio webhooks are validated with the Twilio request signature.
+- Completed PSTN billing re-verifies the child call through Twilio REST.
+- Wallet deductions, credits, and admin adjustments use PostgreSQL transactions and row locks.
+- Call charges and payment credits have provider-level uniqueness/idempotency checks.
+- Admin financial endpoints require an authenticated admin role.
+- Private-call signals are restricted to the two participants and expire after five minutes.
+- Directory lookups return a GlobalCall ID and display name, not the user's internal UUID.
+- TURN credentials are ephemeral and generated server-side; account credentials are never sent to clients.
+
+## Deployment and validation status
+
+- Backend syntax is checked by GitHub Actions for `index.js`, `wallet.js`, and `private.js`.
+- Read-only wallet reconciliation was checked against Neon: actual and expected balances matched at ₦16,427.25 across five accounts.
+- No live Twilio call, Flutterwave payment, wallet adjustment, or private WebRTC call was used as a test.
+- The production Render service has not been deployed from the current draft PR.
+- The PR preview auto-deployed an earlier development branch and shares the Render environment ID with production. Its database secret values are masked, so it must not be treated as isolated staging until its database URL is verified or changed.
+- Additive voice and wallet-adjustment tables are present in the Neon production branch; no wallet balance or ledger rows were changed by this development work.
+
+## Remaining work
+
+- Connect the Base44 frontend admin pages to the authoritative revenue, reconciliation, call-session, and adjustment endpoints.
+- Replace direct Base44 private-call entity writes with the authenticated private API in this backend.
+- Integrate TURN credentials into the private WebRTC client only after the account owner approves potential relay bandwidth charges.
+- Configure a dedicated staging Neon branch and point the Render PR preview to it before live integration tests.
+- Add automated integration tests for Twilio callback verification, Flutterwave replay handling, wallet concurrency, and private-call authorization.
+- Capture end-to-end test evidence for the final-year project after staging is isolated.

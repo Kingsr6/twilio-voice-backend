@@ -60,6 +60,8 @@ This document is a test plan, not a record of tests already executed. Run the li
 | Unanswered call timeout | Leave a call ringing beyond 45 seconds | Call becomes missed |
 | Native device registration | Register a device with a valid Base44 bearer token and `device_type=android` or `ios` | Device belongs to the authenticated account; client-supplied user IDs are ignored |
 | Native auth without bearer token | Call a private endpoint without a valid Base44 bearer token | Request rejected |
+| Revoked device replay | Re-register a device UUID after it has been revoked | Backend rejects the revoked UUID; a new device UUID is required |
+| Account reactivation | Reactivate a suspended account after one device was explicitly revoked | Inactive devices are restored; revoked devices remain revoked |
 | TURN credential request | Request ICE servers with a valid account setup | Short-lived ICE credentials returned |
 | TURN relay connectivity | Test peers behind restrictive NATs using TURN | Media connects through relay when direct ICE fails |
 

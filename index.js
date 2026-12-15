@@ -77,9 +77,9 @@ const voiceIdentitySchemaReady = identityPool.query(`
     ON voice_identities(user_id, status);
 `).then(() => {
   console.log("[voice] identity authorization schema ready");
-}).catch((error) => {
+}).then(() => true).catch((error) => {
   console.error("[voice] identity authorization schema failed:", error.message);
-  throw error;
+  return false;
 });
 
 // Small per-instance fixed-window limiter. Render currently runs one instance;
@@ -219,7 +219,9 @@ app.get("/token", tokenRateLimit, requireBase44User, async (req, res) => {
 
     // Keep the internal-call directory synchronized from authenticated sessions.
     // Inactive accounts are disabled and cannot obtain new voice tokens.
-    await voiceIdentitySchemaReady;
+    if (!(await voiceIdentitySchemaReady)) {
+      return res.status(503).json({ error: "Internal calling authorization is temporarily unavailable." });
+    }
     const accountActive = user.account_status !== "inactive";
     await identityPool.query(
       `INSERT INTO voice_identities (identity, user_id, status, updated_at)
@@ -352,7 +354,9 @@ app.post("/voice", async (req, res) => {
         // that this caller may reach an arbitrary client identity. Require
         // both identities to be present and active in the server-owned
         // directory populated by authenticated /token requests.
-        await voiceIdentitySchemaReady;
+        if (!(await voiceIdentitySchemaReady)) {
+          return res.status(503).type("text/plain").send("Internal calling authorization is temporarily unavailable.");
+        }
         const authorized = await identityPool.query(
           `SELECT identity
            FROM voice_identities

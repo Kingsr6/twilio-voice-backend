@@ -4,6 +4,7 @@ on:
   pull_request:
     branches:
       - main
+      - security/harden-api-and-db
     paths:
       - "**/*.js"
       - "package.json"

@@ -2437,7 +2437,8 @@ router.get(
       const result = await pool.query(
         `SELECT s.call_sid, s.caller_user_id, s.caller_identity,
                 s.destination, s.call_type, s.direction, s.status, s.dial_call_sid,
-                s.dial_status, s.duration_seconds, s.created_at, s.ended_at,
+                s.dial_status, COALESCE(s.duration_seconds, c.duration_seconds) AS duration_seconds,
+                s.created_at, s.ended_at,
                 c.amount AS charged_amount,
                 b.status AS billing_session_status,
                 CASE

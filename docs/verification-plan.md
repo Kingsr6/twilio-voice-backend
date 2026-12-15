@@ -28,6 +28,8 @@ This document is a test plan, not a record of tests already executed. Run the li
 | Duplicate Flutterwave transaction | Replay an already credited provider transaction ID | Idempotent success only for the original owner/intent; no second credit |
 | Admin adjustment replay | Submit the same adjustment reference twice | One adjustment and one wallet change |
 | Admin adjustment reason | Submit an adjustment without a reason | Request rejected |
+| Admin balance source | Compare the admin user list with Neon wallets | Displayed balances match the authoritative Neon wallet rows |
+| Admin adjustment retry | Retry the same adjustment reference and exact payload | One wallet adjustment and one balance change |
 | Admin adjustment during reserved call | Attempt to reduce balance below active call reservations | Request rejected |
 
 ## 3. Internal calling authorization
@@ -48,7 +50,7 @@ This document is a test plan, not a record of tests already executed. Run the li
 | Unique identity allocation | Allocate identities for multiple users concurrently | No duplicate GlobalCall IDs |
 | Directory exact lookup | Search a valid GlobalCall ID | Only the display name and GlobalCall ID are returned |
 | Nonparticipant signal | Submit a signal for a call the user does not belong to | Request rejected |
-| Invalid signal role | Callee submits the initial offer or caller submits the initial answer | Request rejected |
+| Invalid signal role | Callee submits an offer or caller submits an answer | Request rejected |
 | Oversized signaling payload | Submit a payload above 16 KB | Request rejected |
 | Expired call signal | Submit signaling after a call expires | Request rejected |
 | Simultaneous calls | Two users initiate calls involving the same participant at the same time | Only one active call is created |
@@ -79,3 +81,13 @@ For the final-year project report, retain:
 - A brief explanation of limitations and remaining production controls.
 
 Do not include API keys, bearer tokens, personal phone numbers, full user UUIDs, or live TURN credentials in project evidence.
+
+
+## 7. Frontend branch checks
+
+The Base44 development branch is `globalcaller/private-finance-integration`. It is separate from `main`.
+
+- `npm run lint` — passed after the private-calling and admin finance integration changes.
+- `npm run build` — passed.
+- The project-wide `npm run typecheck` still reports numerous pre-existing type errors in unrelated components. The modified private-calling and admin finance files were filtered from the typecheck output and had no reported errors.
+- The new private-calling and admin finance API clients require `VITE_GLOBALCALL_BACKEND_URL`. Leave it unset until it points to an isolated staging backend.

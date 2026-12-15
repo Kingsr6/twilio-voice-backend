@@ -79,6 +79,10 @@ For native Android/iOS clients, send the Base44 session token as `Authorization:
 Private identity allocation uses a database-locked counter. Call creation locks both participants to prevent simultaneous duplicate calls. Ringing calls expire after 45 seconds; accepted calls have a four-hour safety limit. The frontend should use these endpoints instead of writing directly to Base44 PrivateIdentity, PrivateDirectory, PrivateCall, or PrivateSignal entities.
 
 
+## Wallet migration safety
+
+The legacy `POST /wallet/migrate` endpoint is disabled unless the backend environment explicitly sets `WALLET_MIGRATION_ENABLED=true`. Keep this variable unset on production. Set it only on an isolated staging backend after verifying its database and provider configuration. The guard applies to both dry-run and write mode.
+
 ## Health checks
 
 - `GET /health/live` — process liveness; no credentials or database access.

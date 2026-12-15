@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - security/harden-api-and-db
+      - fix/authoritative-call-billing
     paths:
       - "**/*.js"
       - "package.json"

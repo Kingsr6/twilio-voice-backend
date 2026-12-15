@@ -996,7 +996,7 @@ router.post(
 // ============================================================
 
 function normalizeNigerianNumber(value) {
-  let number = String(value || "").trim().replace(/[\\s().-]/g, "");
+  let number = String(value || "").trim().replace(/[\s().-]/g, "");
   if (number.startsWith("00")) number = "+" + number.slice(2);
   if (number.startsWith("234")) number = "+" + number;
   if (/^0\\d{10}$/.test(number)) number = "+234" + number.slice(1);

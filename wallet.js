@@ -673,6 +673,7 @@ router.post(
             Authorization: `Bearer ${FLW_SECRET_KEY}`,
             "Content-Type": "application/json",
           },
+          signal: AbortSignal.timeout(10000),
         }
       );
 

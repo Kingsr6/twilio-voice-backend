@@ -89,6 +89,10 @@ The legacy `POST /wallet/migrate` endpoint is disabled unless the backend enviro
 - `GET /health/ready` — dependency readiness for the database and core Twilio/Base44 voice configuration, plus separate payment and private-calling check flags. It returns HTTP 503 when the database or core voice configuration is unavailable. It does not expose secrets.
 
 
+## Backend checks
+
+Run `npm run check` for JavaScript syntax checks and `npm test` for the built-in Node test suite. The suite currently covers Nigerian number normalization, network detection, per-minute rounding, and NGN charge calculation.
+
 ## Project documentation
 
 - [Architecture and security notes](docs/architecture.md)

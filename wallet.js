@@ -582,7 +582,7 @@ router.get(
       });
       const token = await client.tokens.create({ ttl: 3600 });
       return res.json({
-        iceServers: token.iceServers,
+        iceServers: token.iceServers || token.ice_servers,
         ttl: Number(token.ttl || 3600),
       });
     } catch (error) {

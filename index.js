@@ -536,9 +536,19 @@ app.post("/voice", async (req, res) => {
               destinationNumber: nigeriaNumber,
               parentCallSid: req.body.CallSid,
             });
-        if (billingSession) {
-          dialOptions.timeLimit = billingSession.maxDurationSeconds;
+        if (!billingSession) {
+          // Never place an outbound PSTN call without a valid wallet reservation.
+          await identityPool.query(
+            "UPDATE voice_call_sessions SET status='failed',dial_status='failed',duration_seconds=0,ended_at=NOW() " +
+            "WHERE call_sid=$1 AND caller_user_id=$2",
+            [req.body.CallSid, callerUserId]
+          );
+          twiml.say("This call could not be authorized. Please check your wallet and try again.");
+          twiml.hangup();
+          return res.type("text/xml").send(twiml.toString());
         }
+
+        dialOptions.timeLimit = billingSession.maxDurationSeconds;
         const dial = twiml.dial(dialOptions);
         dial.number(nigeriaNumber);
       }

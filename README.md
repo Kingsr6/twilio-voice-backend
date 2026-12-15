@@ -8,6 +8,7 @@ Express backend for GlobalCaller voice, wallet, payment verification, and call b
 - Flutterwave wallet credits are based on a server-generated payment intent and a fresh Flutterwave transaction verification. The verified transaction reference, amount, currency, intent owner, and replay state must all match before a credit is committed.
 - Call charges are calculated server-side from the completed Twilio PSTN child leg. Browser duration is display-only. Both the CallLog ID and Twilio provider-call ID are idempotency keys.
 - Internal Twilio calls require a valid Twilio webhook signature and both caller and recipient identities must exist as active entries in the server-owned `voice_identities` directory. Entries are refreshed when an authenticated user requests a voice token. A missing or unavailable directory fails closed.
+- TwiML `<Dial action>` callbacks are signature-validated and persist the parent/child CallSid, dial outcome, and provider duration in `voice_call_sessions`, independently of the browser remaining open. This records lifecycle evidence; it does not itself create a wallet charge.
 
 ## Required environment variables
 
@@ -41,6 +42,7 @@ All wallet endpoints require Base44 bearer authentication.
 
 - `GET /token` — requires a Base44 bearer token; issues a Twilio Voice token only for an identity belonging to that authenticated user.
 - `POST /voice` — Twilio-signed webhook. PSTN destinations are restricted to Nigerian numbers. Internal `client:` destinations are authorized against the server-owned active identity directory.
+- `POST /voice/dial-status` — Twilio-signed `<Dial action>` callback that records call completion data.
 
 ## Validation
 

@@ -24,7 +24,7 @@ GlobalCaller separates browser/mobile presentation from authoritative calling, p
 8. The backend re-fetches the parent call and completed PSTN child leg from Twilio REST, then atomically deducts the wallet and inserts a `call_charges` row.
 9. If the browser also submits a charge request, provider CallSid idempotency prevents a second deduction.
 
-The browser stopwatch is not the financial source of truth. If the browser closes after the call starts, the Twilio callback can still complete billing.
+The browser stopwatch is not the financial source of truth. The client records zero estimated cost until the backend confirms a charge; if the callback commits after the browser request, the server call-history endpoint reconciles it. If the browser closes after the call starts, the Twilio callback can still complete billing.
 
 ### Wallet funding
 

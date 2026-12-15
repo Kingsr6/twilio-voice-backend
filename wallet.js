@@ -896,6 +896,12 @@ router.post(
 
 router.post(
   "/wallet/precall",
+  createRateLimiter({
+    windowMs: 60 * 1000,
+    max: 30,
+    key: (req) => req.authUserId || req.ip,
+    message: "Too many call reservation requests. Please wait before trying again.",
+  }),
   async (req, res) => {
     try {
       const {
@@ -1037,6 +1043,12 @@ router.post(
 // Cancel an unused pre-call reservation if the browser cannot start dialing.
 router.post(
   "/wallet/cancel-call-session",
+  createRateLimiter({
+    windowMs: 60 * 1000,
+    max: 30,
+    key: (req) => req.authUserId || req.ip,
+    message: "Too many reservation cancellation requests.",
+  }),
   async (req, res) => {
     const callSessionId = String(req.body.call_session_id || "").trim();
     if (!/^[0-9a-f-]{36}$/i.test(callSessionId)) {

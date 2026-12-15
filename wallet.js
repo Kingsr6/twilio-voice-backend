@@ -2306,13 +2306,17 @@ router.get(
                 s.destination, s.call_type, s.status, s.dial_call_sid,
                 s.dial_status, s.duration_seconds, s.created_at, s.ended_at,
                 c.amount AS charged_amount,
+                b.status AS billing_session_status,
                 CASE
                   WHEN c.id IS NOT NULL THEN 'charged'
+                  WHEN b.status = 'billing_review' THEN 'review_required'
+                  WHEN b.status = 'not_billable' THEN 'not_billable'
                   WHEN s.call_type = 'external' AND s.dial_status = 'completed' THEN 'not_charged'
                   ELSE 'not_billable'
                 END AS billing_status
          FROM voice_call_sessions s
          LEFT JOIN call_charges c ON c.provider_call_id = s.dial_call_sid
+         LEFT JOIN call_billing_sessions b ON b.parent_call_sid = s.call_sid
          ORDER BY s.created_at DESC
          LIMIT $1`,
         [limit]
@@ -2330,6 +2334,7 @@ router.get(
           durationSeconds: row.duration_seconds === null ? null : Number(row.duration_seconds),
           chargedAmount: row.charged_amount === null ? null : Number(row.charged_amount),
           billingStatus: row.billing_status,
+          billingSessionStatus: row.billing_session_status || null,
           createdAt: row.created_at,
           endedAt: row.ended_at,
         })),

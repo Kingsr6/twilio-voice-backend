@@ -15,6 +15,8 @@ const TWILIO_ACCOUNT_SID = String(process.env.TWILIO_ACCOUNT_SID || "").trim();
 const TWILIO_AUTH_TOKEN = String(process.env.TWILIO_AUTH_TOKEN || "").trim();
 const TWILIO_API_KEY = String(process.env.TWILIO_API_KEY || "").trim();
 const TWILIO_API_SECRET = String(process.env.TWILIO_API_SECRET || "").trim();
+const WALLET_MIGRATION_ENABLED =
+  String(process.env.WALLET_MIGRATION_ENABLED || "").trim().toLowerCase() === "true";
 
 if (!DATABASE_URL) {
   console.error("[wallet] DATABASE_URL is missing.");
@@ -2581,6 +2583,11 @@ async function fetchAllBase44Users(
 router.post(
   "/wallet/migrate",
   async (req, res) => {
+    if (!WALLET_MIGRATION_ENABLED) {
+      return res.status(403).json({
+        error: "Wallet migration is disabled for this backend environment.",
+      });
+    }
     await schemaReady;
 
     const base44Client =

@@ -253,9 +253,13 @@ app.get("/token", tokenRateLimit, requireBase44User, async (req, res) => {
        SELECT value, $2, $3, NOW()
        FROM UNNEST($1::text[]) AS value
        ON CONFLICT (identity)
-       DO UPDATE SET user_id = EXCLUDED.user_id,
-                     status = EXCLUDED.status,
-                     updated_at = NOW()`,
+       DO UPDATE SET
+         status = CASE
+           WHEN EXCLUDED.status = 'disabled' THEN 'disabled'
+           ELSE voice_identities.status
+         END,
+         updated_at = NOW()
+       WHERE voice_identities.user_id = EXCLUDED.user_id`,
       [Array.from(allowedIdentities), user.id, accountActive ? "active" : "disabled"]
     );
 
@@ -263,6 +267,20 @@ app.get("/token", tokenRateLimit, requireBase44User, async (req, res) => {
       return res.status(403).json({
         error: "This account is inactive. Contact support to restore calling access.",
       });
+    }
+
+    // A disabled identity stays disabled until an administrator explicitly
+    // restores it. Never let a routine token request reactivate it or take over
+    // an identity string that belongs to another Base44 account.
+    const identityOwner = await identityPool.query(
+      "SELECT user_id,status FROM voice_identities WHERE identity=$1",
+      [identity]
+    );
+    if (!identityOwner.rows[0] || identityOwner.rows[0].user_id !== user.id) {
+      return res.status(403).json({ error: "This voice identity is not assigned to this account." });
+    }
+    if (identityOwner.rows[0].status !== "active") {
+      return res.status(403).json({ error: "This voice identity is disabled. Contact support to restore calling access." });
     }
 
     const AccessToken = twilio.jwt.AccessToken;

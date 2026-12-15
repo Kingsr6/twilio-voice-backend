@@ -622,8 +622,8 @@ router.post("/private/signals", async (req, res) => {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(callId)) {
     return res.status(400).json({ error: "Valid call_id is required." });
   }
-  if (!["offer", "answer", "ice-candidate", "reject", "hangup"].includes(kind)) {
-    return res.status(400).json({ error: "Unsupported private signal type." });
+  if (!["offer", "answer", "ice-candidate"].includes(kind)) {
+    return res.status(400).json({ error: "Unsupported private signal type. Use the call lifecycle endpoints for reject and hangup." });
   }
   if (!payload || typeof payload !== "object" || Array.isArray(payload) ||
       Buffer.byteLength(JSON.stringify(payload), "utf8") > 16384) {
@@ -654,11 +654,12 @@ router.post("/private/signals", async (req, res) => {
       await client.query("ROLLBACK");
       return res.status(409).json({ error: "This call is no longer accepting signals." });
     }
-    if ((kind === "offer" && !isCaller) ||
-        (kind === "answer" && !isReceiver) ||
-        (kind === "reject" && !isReceiver)) {
+    if (
+      (kind === "offer" && (!isCaller || row.status !== "ringing")) ||
+      (kind === "answer" && (!isReceiver || row.status !== "accepted"))
+    ) {
       await client.query("ROLLBACK");
-      return res.status(403).json({ error: "This signal is not allowed from your side of the call." });
+      return res.status(403).json({ error: "This signal is not allowed from your side or the current call state." });
     }
 
     const recipientId = isCaller ? row.receiver_user_id : row.caller_user_id;

@@ -329,20 +329,29 @@ router.post("/private/devices/register", async (req, res) => {
   if (!["web", "android", "ios"].includes(deviceType)) {
     return res.status(400).json({ error: "Unsupported device type." });
   }
+  const client = await pool.connect();
   try {
+    await client.query("BEGIN");
+    // Coordinate device registration with administrator account suspension.
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [req.authUserId]);
     const identity = await getOrCreatePrivateIdentity(req.authUserId, req.authUser && req.authUser.full_name);
-    if (identity.status !== "active") return res.status(403).json({ error: "Your private identity is unavailable." });
-    const result = await pool.query(
+    if (identity.status !== "active") {
+      await client.query("ROLLBACK");
+      return res.status(403).json({ error: "Your private identity is unavailable." });
+    }
+    const result = await client.query(
       "INSERT INTO private_devices(device_id,user_id,device_type,device_name,status,last_seen_at) " +
       "VALUES($1,$2,$3,$4,'active',NOW()) ON CONFLICT(device_id) DO UPDATE " +
-      "SET device_type=EXCLUDED.device_type,device_name=EXCLUDED.device_name,last_seen_at=NOW() " +
-      "WHERE private_devices.user_id=EXCLUDED.user_id AND private_devices.status='active' " +
+      "SET device_type=EXCLUDED.device_type,device_name=EXCLUDED.device_name,status='active',last_seen_at=NOW() " +
+      "WHERE private_devices.user_id=EXCLUDED.user_id AND private_devices.status <> 'revoked' " +
       "RETURNING device_id,device_type,device_name,status,last_seen_at",
       [deviceId, req.authUserId, deviceType, deviceName]
     );
     if (!result.rows[0]) {
-      return res.status(409).json({ error: "This device is registered to another account or has been revoked. Register a new device ID to continue." });
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: "This device ID is unavailable or has been revoked. Register a new device ID." });
     }
+    await client.query("COMMIT");
     return res.json({
       deviceId: result.rows[0].device_id,
       deviceType: result.rows[0].device_type,
@@ -351,8 +360,11 @@ router.post("/private/devices/register", async (req, res) => {
       lastSeenAt: result.rows[0].last_seen_at,
     });
   } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
     console.error("[private/devices/register] Error:", error.message || error);
     return res.status(500).json({ error: "Could not register this device." });
+  } finally {
+    client.release();
   }
 });
 

@@ -20,6 +20,7 @@ router.param("deviceId", (req, res, next, value) => {
 });
 
 const rateLimits = new Map();
+let lastSignalCleanupAt = 0;
 router.use((req, res, next) => {
   const now = Date.now();
   const key = String(req.authUserId || req.ip || "unknown");
@@ -659,6 +660,11 @@ router.post("/private/signals", async (req, res) => {
 
 router.get("/private/signals/:callId", async (req, res) => {
   if (!requireActiveAccount(req, res)) return;
+  const now = Date.now();
+  if (now - lastSignalCleanupAt > 60 * 1000) {
+    lastSignalCleanupAt = now;
+    await pool.query("DELETE FROM private_call_signals WHERE expires_at < NOW() - INTERVAL '1 hour'").catch(() => {});
+  }
   const callId = String(req.params.callId || "");
   try {
     const call = await pool.query(

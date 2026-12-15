@@ -299,7 +299,7 @@ function validateTwilioWebhook(req) {
   );
 }
 
-async function createVoiceCallSession({ callSid, callerIdentity, destination, callType }) {
+async function createVoiceCallSession({ callSid, callerIdentity, destination, callType, direction = "outgoing" }) {
   if (!(await voiceIdentitySchemaReady) || !(await walletRouter.ensureReady())) {
     throw new Error("Voice call session storage is unavailable.");
   }
@@ -317,10 +317,10 @@ async function createVoiceCallSession({ callSid, callerIdentity, destination, ca
   }
   await identityPool.query(
     `INSERT INTO voice_call_sessions (
-       call_sid, caller_user_id, caller_identity, destination, call_type, status
-     ) VALUES ($1, $2, $3, $4, $5, 'initiated')
+       call_sid, caller_user_id, caller_identity, destination, call_type, direction, status
+     ) VALUES ($1, $2, $3, $4, $5, $6, 'initiated')
      ON CONFLICT (call_sid) DO NOTHING`,
-    [callSid, caller.rows[0].user_id, callerIdentity, destination, callType]
+    [callSid, caller.rows[0].user_id, callerIdentity, destination, callType, direction]
   );
   return caller.rows[0].user_id;
 }
@@ -421,6 +421,13 @@ app.post("/voice", async (req, res) => {
           twiml.say("The requested user is unavailable.");
           twiml.hangup();
         } else {
+          await createVoiceCallSession({
+            callSid: req.body.CallSid,
+            callerIdentity: clientId,
+            destination: from || "Unknown caller",
+            callType: "external",
+            direction: "incoming",
+          });
           const dial = twiml.dial(dialOptions);
           dial.client(clientId);
         }
@@ -591,7 +598,8 @@ app.get("/wallet/call-history", walletRouter.authMiddleware, async (req, res) =>
                 WHEN c.id IS NOT NULL AND c.status = 'successful' THEN 'charged'
                 WHEN b.status = 'billing_review' THEN 'review_required'
                 WHEN b.status = 'not_billable' THEN 'not_billable'
-                WHEN s.call_type = 'external' AND s.dial_status = 'completed' THEN 'not_charged'
+                WHEN s.direction = 'outgoing' AND s.call_type = 'external'
+                  AND s.dial_status = 'completed' THEN 'not_charged'
                 ELSE 'not_billable'
               END AS billing_status
        FROM voice_call_sessions s

@@ -1411,6 +1411,64 @@ router.get(
 );
 
 // ============================================================
+// GET /wallet/admin/revenue
+// Admin revenue is derived only from successful authoritative call charges.
+// Browser CallLog.cost values are deliberately excluded.
+// ============================================================
+
+router.get(
+  "/wallet/admin/revenue",
+  async (req, res) => {
+    if (req.authUser?.role !== "admin") {
+      return res.status(403).json({ error: "Admin access required." });
+    }
+
+    try {
+      const [totalsResult, dailyResult] = await Promise.all([
+        pool.query(
+          `SELECT
+             COUNT(*)::integer AS charged_calls,
+             COALESCE(SUM(amount), 0)::numeric(14,2) AS total_revenue
+           FROM call_charges
+           WHERE status = 'successful'`
+        ),
+        pool.query(
+          `SELECT
+             (created_at AT TIME ZONE 'UTC')::date::text AS date,
+             COUNT(*)::integer AS charged_calls,
+             COALESCE(SUM(amount), 0)::numeric(14,2) AS revenue
+           FROM call_charges
+           WHERE status = 'successful'
+             AND created_at >= NOW() - INTERVAL '13 days'
+           GROUP BY (created_at AT TIME ZONE 'UTC')::date
+           ORDER BY (created_at AT TIME ZONE 'UTC')::date ASC`
+        ),
+      ]);
+
+      const totals = totalsResult.rows[0] || {};
+      const totalRevenue = Number(totals.total_revenue || 0);
+      const chargedCalls = Number(totals.charged_calls || 0);
+
+      return res.json({
+        currency: "NGN",
+        totalRevenue,
+        chargedCalls,
+        averageRevenuePerCall: chargedCalls ? totalRevenue / chargedCalls : 0,
+        daily: dailyResult.rows.map((row) => ({
+          date: row.date,
+          revenue: Number(row.revenue || 0),
+          chargedCalls: Number(row.charged_calls || 0),
+        })),
+        source: "call_charges",
+      });
+    } catch (error) {
+      console.error("[wallet/admin/revenue] Error:", error.message || error);
+      return res.status(500).json({ error: "Could not load authoritative revenue." });
+    }
+  }
+);
+
+// ============================================================
 // WALLET MIGRATION
 //
 // Base44 User.balance → Neon wallets.balance

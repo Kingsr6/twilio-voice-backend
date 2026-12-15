@@ -335,6 +335,9 @@ async function createVoiceCallSession({
       throw new Error("Receiver identity is not authorized.");
     }
     receiverUserId = receiver.rows[0].user_id;
+    if (receiverUserId === caller.rows[0].user_id) {
+      throw new Error("A user cannot call another identity belonging to the same account.");
+    }
   }
 
   await identityPool.query(

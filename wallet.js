@@ -1009,10 +1009,14 @@ router.post(
         });
       }
 
-      const network =
-        detectNetwork(
-          destination_number
-        );
+      const normalizedDestination = normalizeNigerianNumber(destination_number);
+      if (!normalizedDestination) {
+        return res.status(400).json({
+          error: "A valid Nigerian destination number is required.",
+        });
+      }
+
+      const network = detectNetwork(normalizedDestination);
 
       const rate =
         await getRateForNetwork(
@@ -1086,7 +1090,7 @@ router.post(
         [
           callSessionId,
           req.authUserId,
-          normalizeNigerianNumber(destination_number),
+          normalizedDestination,
           network,
           ratePerMinute,
           reservedAmount,

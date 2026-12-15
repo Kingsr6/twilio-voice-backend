@@ -686,7 +686,7 @@ app.get("/wallet/call-history", walletRouter.authMiddleware, callHistoryRateLimi
         callerIdentity: row.caller_identity,
         destinationNumber: row.user_destination,
         callType: row.call_type,
-        direction: "outgoing",
+        direction: row.user_direction || "outgoing",
         status: row.dial_status || row.status,
         dialStatus: row.dial_status,
         durationSeconds: row.duration_seconds === null ? null : Number(row.duration_seconds),

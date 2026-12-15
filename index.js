@@ -676,9 +676,10 @@ app.get("/wallet/call-history", walletRouter.authMiddleware, callHistoryRateLimi
     const limit = Number.isInteger(parsedLimit) ? Math.min(200, Math.max(1, parsedLimit)) : 100;
     const result = await walletRouter.dbPool.query(
       `SELECT s.call_sid, s.caller_identity,
-              CASE WHEN s.receiver_user_id = $1
-                THEN s.caller_identity
-                ELSE regexp_replace(s.destination, '^client:', '')
+              CASE
+                WHEN s.call_type = 'internal' THEN 'Internal call'
+                WHEN s.receiver_user_id = $1 THEN s.caller_identity
+                ELSE s.destination
               END AS user_destination,
               s.call_type,
               CASE WHEN s.direction = 'incoming' OR s.receiver_user_id = $1
@@ -714,7 +715,6 @@ app.get("/wallet/call-history", walletRouter.authMiddleware, callHistoryRateLimi
         id: row.call_sid,
         callSid: row.call_sid,
         providerCallId: row.dial_call_sid,
-        callerIdentity: row.caller_identity,
         destinationNumber: row.user_destination,
         callType: row.call_type,
         direction: row.user_direction || "outgoing",

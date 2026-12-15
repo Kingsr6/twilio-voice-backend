@@ -6,6 +6,40 @@ const pool = wallet.dbPool;
 
 router.use(wallet.authMiddleware);
 
+router.param("callId", (req, res, next, value) => {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(value || ""))) {
+    return res.status(400).json({ error: "Invalid private call ID." });
+  }
+  return next();
+});
+router.param("deviceId", (req, res, next, value) => {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(value || ""))) {
+    return res.status(400).json({ error: "Invalid device ID." });
+  }
+  return next();
+});
+
+const rateLimits = new Map();
+router.use((req, res, next) => {
+  const now = Date.now();
+  const key = String(req.authUserId || req.ip || "unknown");
+  let entry = rateLimits.get(key);
+  if (!entry || now >= entry.resetAt) {
+    entry = { count: 0, resetAt: now + 60 * 1000 };
+    rateLimits.set(key, entry);
+  }
+  entry.count += 1;
+  if (entry.count > 180) {
+    return res.status(429).json({ error: "Too many private-calling requests." });
+  }
+  if (rateLimits.size > 5000) {
+    for (const [id, value] of rateLimits) {
+      if (now >= value.resetAt) rateLimits.delete(id);
+    }
+  }
+  return next();
+});
+
 async function initPrivateSchema() {
   await wallet.ensureReady();
   await pool.query(
@@ -409,6 +443,7 @@ router.get("/private/calls", async (req, res) => {
 });
 
 router.get("/private/calls/:callId", async (req, res) => {
+  if (!requireActiveAccount(req, res)) return;
   try {
     const call = await loadCall(req.params.callId);
     if (!call) return res.status(404).json({ error: "Private call not found." });
@@ -422,6 +457,7 @@ router.get("/private/calls/:callId", async (req, res) => {
 });
 
 router.post("/private/calls/:callId/accept", async (req, res) => {
+  if (!requireActiveAccount(req, res)) return;
   try {
     const result = await pool.query(
       "UPDATE private_call_sessions SET status='accepted',answered_at=NOW() " +
@@ -437,6 +473,7 @@ router.post("/private/calls/:callId/accept", async (req, res) => {
 });
 
 router.post("/private/calls/:callId/reject", async (req, res) => {
+  if (!requireActiveAccount(req, res)) return;
   try {
     const result = await pool.query(
       "UPDATE private_call_sessions SET status='rejected',ended_at=NOW(),ended_by_user_id=$2 " +
@@ -451,6 +488,7 @@ router.post("/private/calls/:callId/reject", async (req, res) => {
 });
 
 router.post("/private/calls/:callId/missed", async (req, res) => {
+  if (!requireActiveAccount(req, res)) return;
   try {
     const result = await pool.query(
       "UPDATE private_call_sessions SET status='missed',ended_at=NOW() " +
@@ -466,6 +504,7 @@ router.post("/private/calls/:callId/missed", async (req, res) => {
 });
 
 router.post("/private/calls/:callId/end", async (req, res) => {
+  if (!requireActiveAccount(req, res)) return;
   try {
     const result = await pool.query(
       "UPDATE private_call_sessions SET status='ended',ended_at=NOW(),ended_by_user_id=$2, " +
@@ -482,6 +521,7 @@ router.post("/private/calls/:callId/end", async (req, res) => {
 });
 
 router.post("/private/calls/:callId/failed", async (req, res) => {
+  if (!requireActiveAccount(req, res)) return;
   try {
     const result = await pool.query(
       "UPDATE private_call_sessions SET status='failed',ended_at=NOW(),ended_by_user_id=$2, " +
@@ -612,6 +652,7 @@ router.post("/private/signals", async (req, res) => {
 });
 
 router.get("/private/signals/:callId", async (req, res) => {
+  if (!requireActiveAccount(req, res)) return;
   const callId = String(req.params.callId || "");
   try {
     const call = await pool.query(

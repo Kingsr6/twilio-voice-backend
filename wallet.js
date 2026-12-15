@@ -3160,6 +3160,7 @@ router.post(
 // EXPORT ROUTER + SERVER-TO-SERVER VOICE HELPERS
 // ============================================================
 
+router.ensureReady = () => schemaReady;
 router.bindCallBillingSession = bindCallBillingSession;
 router.bindLatestCallBillingSession = bindLatestCallBillingSession;
 router.chargeCallSessionFromTwilio = chargeCallSessionFromTwilio;

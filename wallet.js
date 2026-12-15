@@ -1626,8 +1626,16 @@ router.post(
         const deductResult = await client.query(
           `UPDATE wallets
            SET balance = balance - $1, updated_at = NOW()
-           WHERE user_id = $2 AND balance >= $1`,
-          [cost, userId]
+           WHERE user_id = $2
+             AND balance >= $1 + COALESCE((
+               SELECT SUM(reserved_amount)
+               FROM call_billing_sessions
+               WHERE user_id = $2
+                 AND status IN ('ready', 'initiated', 'billing_review')
+                 AND expires_at > NOW()
+                 AND parent_call_sid IS DISTINCT FROM $3
+             ), 0)`,
+          [cost, userId, String(provider_call_id)]
         );
 
         if (deductResult.rowCount !== 1) {
@@ -1661,6 +1669,17 @@ router.post(
             "twilio",
             verifiedCall.providerCallId,
           ]
+        );
+
+        await client.query(
+          `UPDATE call_billing_sessions
+           SET status = 'charged', provider_call_id = $2,
+               duration_seconds = $3, billed_minutes = $4,
+               amount = $5, charged_at = NOW(), updated_at = NOW()
+           WHERE parent_call_sid = $1 AND user_id = $6
+             AND status IN ('ready', 'initiated')`,
+          [String(provider_call_id), verifiedCall.providerCallId, duration,
+            billedMinutes, cost, userId]
         );
 
         await client.query("COMMIT");

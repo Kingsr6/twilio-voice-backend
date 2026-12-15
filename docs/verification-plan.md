@@ -58,6 +58,8 @@ This document is a test plan, not a record of tests already executed. Run the li
 | Expired call signal | Submit signaling after a call expires | Request rejected |
 | Simultaneous calls | Two users initiate calls involving the same participant at the same time | Only one active call is created |
 | Unanswered call timeout | Leave a call ringing beyond 45 seconds | Call becomes missed |
+| Native device registration | Register a device with a valid Base44 bearer token and `device_type=android` or `ios` | Device belongs to the authenticated account; client-supplied user IDs are ignored |
+| Native auth without bearer token | Call a private endpoint without a valid Base44 bearer token | Request rejected |
 | TURN credential request | Request ICE servers with a valid account setup | Short-lived ICE credentials returned |
 | TURN relay connectivity | Test peers behind restrictive NATs using TURN | Media connects through relay when direct ICE fails |
 

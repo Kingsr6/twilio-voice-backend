@@ -1040,7 +1040,6 @@ router.post(
       );
 
       const ratePerMinute = Number(Number(rate.rate_per_minute).toFixed(2));
-      const ratePerMinute = Number(Number(rate.rate_per_minute).toFixed(2));
       const client = await pool.connect();
       let callSessionId;
       let availableBalance;

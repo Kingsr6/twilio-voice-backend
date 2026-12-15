@@ -10,6 +10,8 @@ const router = express.Router();
 const DATABASE_URL = process.env.DATABASE_URL;
 const BASE44_APP_ID = process.env.BASE44_APP_ID;
 const FLW_SECRET_KEY = process.env.FLW_SECRET_KEY;
+const TWILIO_ACCOUNT_SID = String(process.env.TWILIO_ACCOUNT_SID || "").trim();
+const TWILIO_AUTH_TOKEN = String(process.env.TWILIO_AUTH_TOKEN || "").trim();
 
 if (!DATABASE_URL) {
   console.error("[wallet] DATABASE_URL is missing.");
@@ -987,196 +989,237 @@ router.post(
 // ============================================================
 // POST /wallet/charge
 //
-// Atomic and idempotent call billing.
+// Authoritative Twilio billing.
+// The browser supplies only the CallLog ID and parent CallSid.
+// The backend verifies ownership, retrieves the Twilio parent + dial leg,
+// and prices the completed PSTN leg using Twilio's duration.
 // ============================================================
+
+function normalizeNigerianNumber(value) {
+  let number = String(value || "").trim().replace(/[\\s().-]/g, "");
+  if (number.startsWith("00")) number = "+" + number.slice(2);
+  if (number.startsWith("234")) number = "+" + number;
+  if (/^0\\d{10}$/.test(number)) number = "+234" + number.slice(1);
+  return /^\\+234\\d{10}$/.test(number) ? number : null;
+}
+
+function getTwilioClient() {
+  if (!TWILIO_ACCOUNT_SID || !TWILIO_AUTH_TOKEN) {
+    throw new Error("Twilio REST credentials are not configured.");
+  }
+  const twilio = require("twilio");
+  return twilio(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN);
+}
+
+async function getVerifiedPstnCall({ providerCallId, user, destinationNumber }) {
+  if (!/^CA[0-9a-fA-F]{32}$/.test(String(providerCallId || ""))) {
+    const error = new Error("Invalid Twilio CallSid.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const client = getTwilioClient();
+  const parent = await client.calls(providerCallId).fetch();
+
+  // The parent call must have originated from this authenticated user's
+  // Twilio Voice SDK identity. This prevents charging against another user's
+  // CallSid even if a caller obtains or guesses one.
+  const parentFrom = String(parent.from || "");
+  const parentIdentity = parentFrom.startsWith("client:")
+    ? parentFrom.slice("client:".length)
+    : "";
+  const allowedIdentities = new Set(
+    [user.id, user.globalcall_number, user.extension, user.username, user.email]
+      .filter(Boolean)
+      .map((value) => String(value).trim())
+  );
+
+  if (!parentIdentity || !allowedIdentities.has(parentIdentity)) {
+    const error = new Error("Twilio call does not belong to the authenticated account.");
+    error.statusCode = 403;
+    throw error;
+  }
+
+  if (parent.status !== "completed") {
+    const error = new Error("Twilio has not marked this call as completed yet.");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  // For a TwiML <Dial> call, the Voice SDK CallSid identifies the parent leg.
+  // The child leg contains the actual PSTN destination and billable duration.
+  const childCalls = await client.calls.list({
+    parentCallSid: providerCallId,
+    limit: 50,
+  });
+
+  const matchingLegs = childCalls.filter((call) =>
+    call.parentCallSid === providerCallId &&
+    call.status === "completed" &&
+    normalizeNigerianNumber(call.to) === destinationNumber
+  );
+
+  if (matchingLegs.length === 0) {
+    const error = new Error("No completed Twilio PSTN call leg matches this destination.");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  // A single TwiML Dial normally creates one matching child. If Twilio returns
+  // more than one, choose the latest completed leg rather than summing retries.
+  matchingLegs.sort((a, b) =>
+    new Date(b.dateUpdated || b.dateCreated).getTime() -
+    new Date(a.dateUpdated || a.dateCreated).getTime()
+  );
+
+  const dialLeg = matchingLegs[0];
+  const duration = Number(dialLeg.duration);
+
+  if (!Number.isInteger(duration) || duration <= 0) {
+    const error = new Error("Twilio did not return a positive completed-call duration.");
+    error.statusCode = 422;
+    throw error;
+  }
+
+  return {
+    durationSeconds: duration,
+    providerCallId: dialLeg.sid,
+  };
+}
 
 router.post(
   "/wallet/charge",
   async (req, res) => {
-    const {
-      call_log_id,
-      destination_number,
-      duration_seconds,
-      provider_call_id,
-    } = req.body;
+    const { call_log_id, provider_call_id } = req.body;
+    const userId = req.authUserId;
 
-    const userId =
-      req.authUserId;
-
-    if (
-      !call_log_id ||
-      !destination_number ||
-      duration_seconds ===
-        undefined
-    ) {
+    if (!call_log_id || !provider_call_id) {
       return res.status(400).json({
-        error:
-          "call_log_id, destination_number and duration_seconds are required.",
-      });
-    }
-
-    const duration =
-      Number(duration_seconds);
-
-    if (
-      !Number.isFinite(duration) ||
-      duration < 0
-    ) {
-      return res.status(400).json({
-        error:
-          "duration_seconds must be a valid non-negative number.",
+        charged: false,
+        error: "call_log_id and provider_call_id are required.",
       });
     }
 
     try {
-      // --------------------------------------------------------
-      // Idempotency check
-      // --------------------------------------------------------
+      // Idempotency check first. A call_log_id must never reveal another
+      // account's charge or be reused to claim another user's billing result.
+      const existing = await pool.query(
+        `SELECT *
+         FROM call_charges
+         WHERE call_log_id = $1`,
+        [String(call_log_id)]
+      );
 
-      const existing =
-        await pool.query(
-          `
-            SELECT *
-            FROM call_charges
-            WHERE call_log_id = $1
-          `,
-          [call_log_id]
-        );
-
-      if (
-        existing.rows.length > 0
-      ) {
-        const charge =
-          existing.rows[0];
+      if (existing.rows.length > 0) {
+        const charge = existing.rows[0];
+        if (charge.user_id !== userId) {
+          return res.status(403).json({
+            charged: false,
+            error: "Call charge does not belong to this account.",
+          });
+        }
 
         return res.json({
-          charged: false,
+          charged: true,
           idempotent: true,
-          cost: Number(
-            charge.amount
-          ),
-          billedMinutes:
-            Number(
-              charge.billed_minutes
-            ),
-          ratePerMinute:
-            Number(
-              charge.rate_per_minute
-            ),
-          network:
-            charge.destination_network,
+          cost: Number(charge.amount),
+          billedMinutes: Number(charge.billed_minutes),
+          ratePerMinute: Number(charge.rate_per_minute),
+          network: charge.destination_network,
         });
       }
 
-      // --------------------------------------------------------
-      // Find rate
-      // --------------------------------------------------------
+      // Read the CallLog using the authenticated Base44 session. Do not trust
+      // the browser's destination, duration, owner, or call type.
+      const callLog = await req.base44Client.entities.CallLog.get(String(call_log_id));
 
-      const network =
-        detectNetwork(
-          destination_number
-        );
+      if (!callLog || callLog.user_id !== userId) {
+        return res.status(403).json({
+          charged: false,
+          error: "Call log does not belong to this account.",
+        });
+      }
 
-      const rate =
-        await getRateForNetwork(
-          req.base44Client,
-          network
-        );
+      if (
+        callLog.call_type !== "external" ||
+        callLog.direction !== "outgoing" ||
+        callLog.call_status !== "completed" ||
+        callLog.status !== "completed" ||
+        String(callLog.provider_call_id || "") !== String(provider_call_id)
+      ) {
+        return res.status(400).json({
+          charged: false,
+          error: "Call log is not a completed, eligible outgoing Twilio call.",
+        });
+      }
+
+      const destinationNumber = normalizeNigerianNumber(
+        callLog.destination_number || callLog.phone_number
+      );
+
+      if (!destinationNumber) {
+        return res.status(400).json({
+          charged: false,
+          error: "Call log does not contain a valid Nigerian destination number.",
+        });
+      }
+
+      // Duration and billable child CallSid come only from Twilio REST.
+      const verifiedCall = await getVerifiedPstnCall({
+        providerCallId: String(provider_call_id),
+        user: req.authUser,
+        destinationNumber,
+      });
+      const duration = verifiedCall.durationSeconds;
+
+      const network = detectNetwork(destinationNumber);
+      const rate = await getRateForNetwork(req.base44Client, network);
 
       if (!rate) {
         return res.status(400).json({
           charged: false,
-          error:
-            `No rate configured for ${network}.`,
+          error: `No rate configured for ${network}.`,
         });
       }
 
-      const ratePerMinute =
-        Number(
-          rate.rate_per_minute
-        );
+      const ratePerMinute = Number(rate.rate_per_minute);
+      const billedMinutes = calculateBilledMinutes(duration);
+      const cost = calculateCost(billedMinutes, ratePerMinute);
 
-      const billedMinutes =
-        calculateBilledMinutes(
-          duration
-        );
-
-      const cost =
-        calculateCost(
-          billedMinutes,
-          ratePerMinute
-        );
-
-      if (
-        billedMinutes <= 0 ||
-        cost <= 0
-      ) {
+      if (billedMinutes <= 0 || cost <= 0) {
         return res.json({
           charged: false,
           cost: 0,
-          reason:
-            "No chargeable duration.",
+          reason: "No chargeable duration.",
         });
       }
 
       const chargeId =
-        "chg_" +
-        Date.now() +
-        "_" +
-        Math.random()
-          .toString(36)
-          .slice(2, 10);
-
-      // --------------------------------------------------------
-      // Atomic deduction
-      // --------------------------------------------------------
-
-      const client =
-        await pool.connect();
+        "chg_" + Date.now() + "_" + Math.random().toString(36).slice(2, 10);
+      const client = await pool.connect();
 
       try {
-        await client.query(
-          "BEGIN"
-        );
+        await client.query("BEGIN");
 
         await client.query(
-          `
-            INSERT INTO wallets (
-              user_id,
-              balance
-            )
-            VALUES ($1, 0)
-            ON CONFLICT (user_id)
-            DO NOTHING
-          `,
+          `INSERT INTO wallets (user_id, balance)
+           VALUES ($1, 0)
+           ON CONFLICT (user_id) DO NOTHING`,
           [userId]
         );
 
-        const deductResult =
-          await client.query(
-            `
-              UPDATE wallets
-              SET
-                balance = balance - $1,
-                updated_at = NOW()
-              WHERE user_id = $2
-                AND balance >= $1
-            `,
-            [cost, userId]
-          );
+        const deductResult = await client.query(
+          `UPDATE wallets
+           SET balance = balance - $1, updated_at = NOW()
+           WHERE user_id = $2 AND balance >= $1`,
+          [cost, userId]
+        );
 
-        if (
-          deductResult.rowCount !==
-          1
-        ) {
-          await client.query(
-            "ROLLBACK"
-          );
-
+        if (deductResult.rowCount !== 1) {
+          await client.query("ROLLBACK");
           return res.json({
             charged: false,
-            reason:
-              "Insufficient balance.",
+            reason: "Insufficient balance.",
             cost,
             network,
             ratePerMinute,
@@ -1184,95 +1227,54 @@ router.post(
         }
 
         await client.query(
-          `
-            INSERT INTO call_charges (
-              id,
-              user_id,
-              call_log_id,
-              destination_number,
-              destination_network,
-              duration_seconds,
-              billed_minutes,
-              rate_per_minute,
-              amount,
-              provider,
-              provider_call_id
-            )
-            VALUES (
-              $1,
-              $2,
-              $3,
-              $4,
-              $5,
-              $6,
-              $7,
-              $8,
-              $9,
-              $10,
-              $11
-            )
-          `,
+          `INSERT INTO call_charges (
+             id, user_id, call_log_id, destination_number,
+             destination_network, duration_seconds, billed_minutes,
+             rate_per_minute, amount, provider, provider_call_id
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
           [
             chargeId,
             userId,
-            call_log_id,
-            destination_number,
+            String(call_log_id),
+            destinationNumber,
             network,
             duration,
             billedMinutes,
             ratePerMinute,
             cost,
             "twilio",
-            provider_call_id ||
-              null,
+            verifiedCall.providerCallId,
           ]
         );
 
-        await client.query(
-          "COMMIT"
-        );
+        await client.query("COMMIT");
       } catch (error) {
-        await client.query(
-          "ROLLBACK"
-        );
+        await client.query("ROLLBACK");
 
-        if (
-          error.code ===
-          "23505"
-        ) {
-          const existing2 =
-            await pool.query(
-              `
-                SELECT *
-                FROM call_charges
-                WHERE call_log_id = $1
-              `,
-              [call_log_id]
-            );
+        if (error.code === "23505") {
+          const existingAfterRace = await pool.query(
+            `SELECT *
+             FROM call_charges
+             WHERE call_log_id = $1`,
+            [String(call_log_id)]
+          );
 
-          if (
-            existing2.rows.length >
-            0
-          ) {
-            const charge =
-              existing2.rows[0];
-
+          if (existingAfterRace.rows.length > 0) {
+            const charge = existingAfterRace.rows[0];
+            if (charge.user_id !== userId) {
+              return res.status(403).json({
+                charged: false,
+                error: "Call charge does not belong to this account.",
+              });
+            }
             return res.json({
-              charged: false,
+              charged: true,
               idempotent: true,
-              cost: Number(
-                charge.amount
-              ),
-              billedMinutes:
-                Number(
-                  charge.billed_minutes
-                ),
-              ratePerMinute:
-                Number(
-                  charge.rate_per_minute
-                ),
-              network:
-                charge.destination_network,
+              cost: Number(charge.amount),
+              billedMinutes: Number(charge.billed_minutes),
+              ratePerMinute: Number(charge.rate_per_minute),
+              network: charge.destination_network,
             });
           }
         }
@@ -1282,37 +1284,28 @@ router.post(
         client.release();
       }
 
-      const balanceResult =
-        await pool.query(
-          `
-            SELECT balance
-            FROM wallets
-            WHERE user_id = $1
-          `,
-          [userId]
-        );
+      const balanceResult = await pool.query(
+        `SELECT balance FROM wallets WHERE user_id = $1`,
+        [userId]
+      );
 
       return res.json({
         charged: true,
         cost,
-        newBalance: Number(
-          balanceResult.rows[0]
-            ?.balance || 0
-        ),
+        newBalance: Number(balanceResult.rows[0]?.balance || 0),
         billedMinutes,
         ratePerMinute,
         network,
+        durationSeconds: duration,
       });
     } catch (error) {
-      console.error(
-        "[wallet/charge] Error:",
-        error
-      );
-
-      return res.status(500).json({
+      const statusCode = Number(error.statusCode) || 500;
+      console.error("[wallet/charge] Error:", error.message || error);
+      return res.status(statusCode).json({
         charged: false,
-        error:
-          "Could not charge wallet.",
+        error: statusCode >= 500
+          ? "Could not verify and charge the completed call."
+          : error.message,
       });
     }
   }

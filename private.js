@@ -543,14 +543,13 @@ router.post("/private/admin/identity-status", async (req, res) => {
         "UPDATE private_identities SET status=$1,updated_at=NOW() WHERE user_id=$2 RETURNING gc_id",
         [status, userId]
       );
-      if (!identity.rows[0]) {
-        await client.query("ROLLBACK");
-        return res.status(404).json({ updated: false, error: "Private identity not found." });
+      const gcId = identity.rows[0]?.gc_id || null;
+      if (gcId) {
+        await client.query(
+          "UPDATE private_directory SET status=$1,updated_at=NOW() WHERE gc_id=$2",
+          [directoryStatus, gcId]
+        );
       }
-      await client.query(
-        "UPDATE private_directory SET status=$1,updated_at=NOW() WHERE gc_id=$2",
-        [directoryStatus, identity.rows[0].gc_id]
-      );
       await client.query(
         "UPDATE voice_identities SET status=$1 WHERE user_id=$2",
         [directoryStatus, userId]
@@ -575,7 +574,7 @@ router.post("/private/admin/identity-status", async (req, res) => {
         );
       }
       await client.query("COMMIT");
-      return res.json({ updated: true, userId, status });
+      return res.json({ updated: true, userId, status, privateIdentityFound: Boolean(gcId) });
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
       throw error;

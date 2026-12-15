@@ -74,3 +74,9 @@ All private-calling endpoints require a valid Base44 bearer token and derive the
 - `POST /private/admin/identity-status` — admin-only activation, suspension, or disabling of a private identity; disabling also deactivates its devices and ends active private calls.
 
 Private identity allocation uses a database-locked counter. Call creation locks both participants to prevent simultaneous duplicate calls. Ringing calls expire after 45 seconds; accepted calls have a four-hour safety limit. The frontend should use these endpoints instead of writing directly to Base44 PrivateIdentity, PrivateDirectory, PrivateCall, or PrivateSignal entities.
+
+
+## Health checks
+
+- `GET /health/live` — process liveness; no credentials or database access.
+- `GET /health/ready` — dependency readiness for the database and core Twilio/Base44 voice configuration, plus separate payment and private-calling check flags. It returns HTTP 503 when the database or core voice configuration is unavailable. It does not expose secrets.

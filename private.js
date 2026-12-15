@@ -19,27 +19,7 @@ router.param("deviceId", (req, res, next, value) => {
   return next();
 });
 
-const rateLimits = new Map();
 let lastSignalCleanupAt = 0;
-router.use((req, res, next) => {
-  const now = Date.now();
-  const key = String(req.authUserId || req.ip || "unknown");
-  let entry = rateLimits.get(key);
-  if (!entry || now >= entry.resetAt) {
-    entry = { count: 0, resetAt: now + 60 * 1000 };
-    rateLimits.set(key, entry);
-  }
-  entry.count += 1;
-  if (entry.count > 180) {
-    return res.status(429).json({ error: "Too many private-calling requests." });
-  }
-  if (rateLimits.size > 5000) {
-    for (const [id, value] of rateLimits) {
-      if (now >= value.resetAt) rateLimits.delete(id);
-    }
-  }
-  return next();
-});
 
 async function initPrivateSchema() {
   await wallet.ensureReady();
@@ -342,6 +322,7 @@ router.post("/private/devices/register", async (req, res) => {
 });
 
 router.post("/private/devices/:deviceId/revoke", async (req, res) => {
+  if (!requireActiveAccount(req, res)) return;
   try {
     const result = await pool.query(
       "UPDATE private_devices SET status='inactive',last_seen_at=NOW() " +
@@ -602,7 +583,9 @@ router.post("/private/signals", async (req, res) => {
   let kind = String(req.body.kind || "").trim().toLowerCase();
   if (kind === "ice") kind = "ice-candidate";
   const payload = req.body.payload;
-  if (!/^[0-9a-f-]{36}$/i.test(callId)) return res.status(400).json({ error: "Valid call_id is required." });
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(callId)) {
+    return res.status(400).json({ error: "Valid call_id is required." });
+  }
   if (!["offer", "answer", "ice-candidate", "reject", "hangup"].includes(kind)) {
     return res.status(400).json({ error: "Unsupported private signal type." });
   }
@@ -634,7 +617,7 @@ router.post("/private/signals", async (req, res) => {
       await client.query("ROLLBACK");
       return res.status(409).json({ error: "This call is no longer accepting signals." });
     }
-    if ((kind === "offer" && !isCaller && row.status === "ringing") ||
+    if ((kind === "offer" && !isCaller) ||
         (kind === "answer" && !isReceiver) ||
         (kind === "reject" && !isReceiver)) {
       await client.query("ROLLBACK");

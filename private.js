@@ -291,11 +291,11 @@ router.get("/private/me", async (req, res) => {
 
 router.get("/private/directory/:gcId", async (req, res) => {
   if (!requireActiveAccount(req, res)) return;
-  const requester = await getOrCreatePrivateIdentity(req.authUserId, req.authUser && req.authUser.full_name);
-  if (requester.status !== "active") return res.status(403).json({ error: "Your private identity is unavailable." });
-  const gcId = normalizeGcId(req.params.gcId);
-  if (!/^GC-\d{8}$/.test(gcId)) return res.status(400).json({ error: "Enter a valid GlobalCall ID." });
   try {
+    const requester = await getOrCreatePrivateIdentity(req.authUserId, req.authUser && req.authUser.full_name);
+    if (requester.status !== "active") return res.status(403).json({ error: "Your private identity is unavailable." });
+    const gcId = normalizeGcId(req.params.gcId);
+    if (!/^GC-\d{8}$/.test(gcId)) return res.status(400).json({ error: "Enter a valid GlobalCall ID." });
     const result = await pool.query(
       "SELECT i.gc_id,i.status AS identity_status,d.display_name,d.status AS directory_status " +
       "FROM private_identities i JOIN private_directory d ON d.gc_id=i.gc_id WHERE i.gc_id=$1",
@@ -631,8 +631,9 @@ router.post("/private/signals", async (req, res) => {
   }
 
   await expireStaleCalls().catch(() => {});
-  const client = await pool.connect();
+  let client;
   try {
+    client = await pool.connect();
     await client.query("BEGIN");
     const call = await client.query(
       "SELECT caller_user_id,receiver_user_id,status FROM private_call_sessions WHERE call_id=$1 FOR UPDATE",
@@ -669,11 +670,11 @@ router.post("/private/signals", async (req, res) => {
     await client.query("COMMIT");
     return res.status(201).json({ id: created.rows[0].id, kind: kind, createdAt: created.rows[0].created_at });
   } catch (error) {
-    await client.query("ROLLBACK").catch(() => {});
+    if (client) await client.query("ROLLBACK").catch(() => {});
     console.error("[private/signals] Create error:", error.message || error);
     return res.status(500).json({ error: "Could not send private signal." });
   } finally {
-    client.release();
+    if (client) client.release();
   }
 });
 

@@ -160,7 +160,9 @@ router.use(async (req, res, next) => {
 
   try {
     const result = await pool.query(
-      "SELECT 1 FROM private_devices WHERE device_id=$1 AND user_id=$2 AND status='active'",
+      "SELECT 1 FROM private_devices d " +
+      "JOIN private_identities i ON i.user_id=d.user_id " +
+      "WHERE d.device_id=$1 AND d.user_id=$2 AND d.status='active' AND i.status='active'",
       [deviceId, req.authUserId]
     );
     if (!result.rows.length) {
@@ -657,12 +659,9 @@ router.post("/private/admin/identity-status", async (req, res) => {
         [voiceStatus, userId]
       );
       if (status !== "active") {
-        // Re-enabling an identity must not silently re-enable devices that
-        // were previously revoked or disabled. Devices re-register separately.
-        await client.query(
-          "UPDATE private_devices SET status='inactive',last_seen_at=NOW() WHERE user_id=$1 AND status <> 'revoked'",
-          [userId]
-        );
+        // Private-device access is blocked by the inactive identity join in
+        // device authentication. Preserve each device's own active/revoked
+        // state so a failed account-status update can be rolled back safely.
         await client.query(
           "UPDATE private_call_sessions SET status='failed',ended_at=NOW(), " +
           "duration_seconds=CASE WHEN answered_at IS NULL THEN 0 ELSE GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (NOW()-answered_at)))::INTEGER) END " +

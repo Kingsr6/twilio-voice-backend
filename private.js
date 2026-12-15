@@ -535,7 +535,6 @@ router.post("/private/admin/identity-status", async (req, res) => {
     return res.status(400).json({ error: "user_id and a valid identity status are required." });
   }
   const directoryStatus = status === "active" ? "active" : "inactive";
-  const deviceStatus = status === "active" ? "active" : "inactive";
   try {
     const client = await pool.connect();
     try {
@@ -553,9 +552,21 @@ router.post("/private/admin/identity-status", async (req, res) => {
         [directoryStatus, identity.rows[0].gc_id]
       );
       await client.query(
-        "UPDATE private_devices SET status=$1,last_seen_at=NOW() WHERE user_id=$2",
-        [deviceStatus, userId]
+        "UPDATE voice_identities SET status=$1 WHERE user_id=$2",
+        [directoryStatus, userId]
       );
+      if (status === "active") {
+        await client.query(
+          "UPDATE private_devices SET status='active',last_seen_at=NOW() " +
+          "WHERE user_id=$1 AND status='inactive'",
+          [userId]
+        );
+      } else {
+        await client.query(
+          "UPDATE private_devices SET status='inactive' WHERE user_id=$1 AND status='active'",
+          [userId]
+        );
+      }
       if (status !== "active") {
         await client.query(
           "UPDATE private_call_sessions SET status='failed',ended_at=NOW() " +

@@ -37,6 +37,7 @@ All wallet endpoints require Base44 bearer authentication.
 - `POST /wallet/cancel-call-session` — body: `{ "call_session_id": "..." }`; releases an unused reservation.
 - `POST /wallet/charge` — body: `{ "call_log_id": "...", "provider_call_id": "CA..." }`
 - `GET /wallet/transactions`
+- `GET /wallet/admin/balances` — admin-only, joins Base44 user profiles to authoritative Neon wallet balances.
 - `GET /wallet/admin/revenue` — admin-only, reads successful records from `call_charges`
 - `GET /wallet/admin/reconciliation` — admin-only, reconciles balances against migration opening balances, funding credits, call charges, and admin adjustments; pending payment intents are shown separately.
 - `POST /wallet/admin/adjust` — admin-only, atomic and idempotent wallet adjustment with a required reason and adjustment reference.
@@ -51,7 +52,7 @@ All wallet endpoints require Base44 bearer authentication.
 
 ## Validation
 
-Run `npm run check` to perform JavaScript syntax checks for `index.js` and `wallet.js`.
+Run `npm run check` to perform JavaScript syntax checks for `index.js`, `wallet.js`, and `private.js`.
 
 Live Twilio calls, Flutterwave payments, database migrations, and wallet deductions require a separately controlled test environment. Do not use production credentials for routine development tests.
 
@@ -68,7 +69,7 @@ All private-calling endpoints require a valid Base44 bearer token and derive the
 - `GET /private/calls` — list the authenticated user's calls; use `?incoming=1` for ringing inbound calls.
 - `GET /private/calls/:callId` — retrieve a call only if the requester is a participant.
 - `POST /private/calls/:callId/accept`, `/reject`, `/missed`, `/end`, `/failed` — participant- and state-checked lifecycle transitions.
-- `POST /private/signals` — send an offer, answer, or ICE candidate; sender and recipient are derived from the call session, and payloads are limited to 16 KB.
+- `POST /private/signals` — send an offer, answer, or ICE candidate; only the caller may send the offer, only the receiver may send the answer, sender and recipient are derived from the call session, and payloads are limited to 16 KB.
 - `GET /private/signals/:callId` — retrieve signaling data only for call participants; signals expire after five minutes.
 - `GET /private/ice-servers` — return short-lived Twilio Network Traversal Service ICE credentials. TURN relay traffic may incur Twilio usage charges.
 - `POST /private/admin/identity-status` — admin-only activation, suspension, or disabling of a private identity; disabling also deactivates its devices and ends active private calls.

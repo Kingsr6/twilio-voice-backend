@@ -1,2 +1,49 @@
-# twilio-voice-backend
-FOR GLOBALCALLER
+# GlobalCaller backend
+
+Express backend for GlobalCaller voice, wallet, payment verification, and call billing.
+
+## Security boundaries
+
+- Browser requests to wallet endpoints authenticate with a Base44 bearer token. The backend derives the user ID from the validated session; request-body user IDs are not trusted.
+- Flutterwave wallet credits are based on a server-generated payment intent and a fresh Flutterwave transaction verification. The verified transaction reference, amount, currency, intent owner, and replay state must all match before a credit is committed.
+- Call charges are calculated server-side from the completed Twilio PSTN child leg. Browser duration is display-only. Both the CallLog ID and Twilio provider-call ID are idempotency keys.
+- Internal Twilio calls require a valid Twilio webhook signature and both caller and recipient identities must exist as active entries in the server-owned `voice_identities` directory. Entries are refreshed when an authenticated user requests a voice token. A missing or unavailable directory fails closed.
+
+## Required environment variables
+
+- `DATABASE_URL`
+- `BASE44_APP_ID`
+- `TWILIO_ACCOUNT_SID`
+- `TWILIO_API_KEY`
+- `TWILIO_API_SECRET`
+- `TWILIO_TWIML_APP_SID`
+- `TWILIO_CALLER_ID`
+- `TWILIO_AUTH_TOKEN`
+- `FLW_SECRET_KEY`
+- `public_key` (Flutterwave public key; safe to return to the authenticated browser)
+
+Optional: `GLOBALCALL_ALLOWED_ORIGINS` is a comma-separated list of additional browser origins.
+
+## Wallet endpoints
+
+All wallet endpoints require Base44 bearer authentication.
+
+- `GET /wallet/balance`
+- `GET /wallet/public-key`
+- `POST /wallet/intent` — body: `{ "amount": 1000 }`
+- `POST /wallet/credit` — body: `{ "tx_ref": "...", "transaction_id": "..." }`
+- `POST /wallet/precall` — body: `{ "destination_number": "+234..." }`
+- `POST /wallet/charge` — body: `{ "call_log_id": "...", "provider_call_id": "CA..." }`
+- `GET /wallet/transactions`
+- `GET /wallet/admin/revenue` — admin-only, reads successful records from `call_charges`
+
+## Voice endpoints
+
+- `GET /token` — requires a Base44 bearer token; issues a Twilio Voice token only for an identity belonging to that authenticated user.
+- `POST /voice` — Twilio-signed webhook. PSTN destinations are restricted to Nigerian numbers. Internal `client:` destinations are authorized against the server-owned active identity directory.
+
+## Validation
+
+Run `npm run check` to perform JavaScript syntax checks for `index.js` and `wallet.js`.
+
+Live Twilio calls, Flutterwave payments, database migrations, and wallet deductions require a separately controlled test environment. Do not use production credentials for routine development tests.

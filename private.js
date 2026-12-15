@@ -70,6 +70,38 @@ async function initPrivateSchema() {
 
 const privateSchemaReady = initPrivateSchema();
 
+const rateBuckets = new Map();
+router.use((req, res, next) => {
+  const now = Date.now();
+  const key = String(req.authUserId || req.ip || "unknown");
+  let bucket = rateBuckets.get(key);
+  if (!bucket || now >= bucket.resetAt) {
+    bucket = { count: 0, resetAt: now + 60 * 1000 };
+    rateBuckets.set(key, bucket);
+  }
+  bucket.count += 1;
+  if (bucket.count > 180) {
+    return res.status(429).json({ error: "Too many private-calling requests. Try again shortly." });
+  }
+  if (rateBuckets.size > 5000) {
+    for (const [bucketKey, value] of rateBuckets) {
+      if (now >= value.resetAt) rateBuckets.delete(bucketKey);
+    }
+  }
+  return next();
+});
+
+async function expireStaleCalls() {
+  await pool.query(
+    "UPDATE private_call_sessions SET status='missed',ended_at=NOW() " +
+    "WHERE status='ringing' AND created_at <= NOW() - INTERVAL '45 seconds'"
+  );
+  await pool.query(
+    "UPDATE private_call_sessions SET status='failed',ended_at=NOW() " +
+    "WHERE status='accepted' AND answered_at <= NOW() - INTERVAL '4 hours'"
+  );
+}
+
 router.use(async (req, res, next) => {
   try {
     await privateSchemaReady;
@@ -278,6 +310,7 @@ router.post("/private/devices/:deviceId/revoke", async (req, res) => {
 
 router.post("/private/calls", async (req, res) => {
   if (!requireActiveAccount(req, res)) return;
+  await expireStaleCalls().catch(() => {});
   const gcId = normalizeGcId(req.body.callee_gc_id);
   if (!/^GC-\d{8}$/.test(gcId)) return res.status(400).json({ error: "A valid destination GlobalCall ID is required." });
   try {
@@ -325,6 +358,7 @@ router.post("/private/calls", async (req, res) => {
 
 router.get("/private/calls", async (req, res) => {
   if (!requireActiveAccount(req, res)) return;
+  await expireStaleCalls().catch(() => {});
   const incomingOnly = String(req.query.incoming || "") === "1";
   const parsedLimit = Number.parseInt(req.query.limit, 10);
   const limit = Number.isInteger(parsedLimit) ? Math.min(100, Math.max(1, parsedLimit)) : 50;
@@ -433,6 +467,58 @@ router.post("/private/calls/:callId/failed", async (req, res) => {
     return res.json({ failed: true });
   } catch (error) {
     return res.status(500).json({ failed: false, error: "Could not mark the call failed." });
+  }
+});
+
+router.post("/private/admin/identity-status", async (req, res) => {
+  if (req.authUser?.role !== "admin") {
+    return res.status(403).json({ error: "Admin access required." });
+  }
+  const userId = String(req.body.user_id || "").trim();
+  const status = String(req.body.status || "").trim().toLowerCase();
+  if (!userId || !["active", "suspended", "disabled"].includes(status)) {
+    return res.status(400).json({ error: "user_id and a valid identity status are required." });
+  }
+  const directoryStatus = status === "active" ? "active" : "inactive";
+  const deviceStatus = status === "active" ? "active" : "inactive";
+  try {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const identity = await client.query(
+        "UPDATE private_identities SET status=$1,updated_at=NOW() WHERE user_id=$2 RETURNING gc_id",
+        [status, userId]
+      );
+      if (!identity.rows[0]) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ updated: false, error: "Private identity not found." });
+      }
+      await client.query(
+        "UPDATE private_directory SET status=$1,updated_at=NOW() WHERE gc_id=$2",
+        [directoryStatus, identity.rows[0].gc_id]
+      );
+      await client.query(
+        "UPDATE private_devices SET status=$1,last_seen_at=NOW() WHERE user_id=$2",
+        [deviceStatus, userId]
+      );
+      if (status !== "active") {
+        await client.query(
+          "UPDATE private_call_sessions SET status='failed',ended_at=NOW() " +
+          "WHERE status IN ('ringing','accepted') AND (caller_user_id=$1 OR receiver_user_id=$1)",
+          [userId]
+        );
+      }
+      await client.query("COMMIT");
+      return res.json({ updated: true, userId, status });
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  } catch (error) {
+    console.error("[private/admin/identity-status] Error:", error.message || error);
+    return res.status(500).json({ updated: false, error: "Could not update private identity status." });
   }
 });
 

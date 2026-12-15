@@ -44,12 +44,13 @@ The browser stopwatch is not the financial source of truth. The client records z
 
 ### Private WebRTC calls
 
-1. The authenticated user retrieves or allocates a private GlobalCall ID.
-2. The backend resolves the recipient GlobalCall ID; the client does not choose authoritative user UUIDs.
-3. The backend creates a call session and derives the two participants from the server-side record.
-4. Offer, answer, and ICE signaling is accepted only from call participants, with role checks and payload-size limits.
-5. The client can request short-lived Twilio NTS ICE credentials. TURN relay use is optional and incurs usage-based bandwidth charges.
-6. The backend enforces call-state transitions, expires unanswered calls, and records call duration.
+1. Web clients and future native Android/iOS clients authenticate with the Base44 session bearer token and app ID. The backend derives the account ID; the client never submits a trusted user UUID.
+2. The authenticated user retrieves or allocates a private GlobalCall ID.
+3. The backend resolves the recipient GlobalCall ID; the client does not choose authoritative user UUIDs.
+4. The backend creates a call session and derives the two participants from the server-side record.
+5. Offer, answer, and ICE signaling is accepted only from call participants, with role checks and payload-size limits.
+6. The client can request short-lived Twilio NTS ICE credentials. TURN relay use is optional and incurs usage-based bandwidth charges.
+7. The backend enforces call-state transitions, expires unanswered calls, and records call duration.
 
 ## Key data tables
 

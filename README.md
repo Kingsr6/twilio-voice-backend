@@ -77,7 +77,7 @@ For native Android/iOS clients, send the Base44 session token as `Authorization:
 - `POST /private/signals` — send an offer, answer, or ICE candidate; only the caller may send the offer, only the receiver may send the answer, sender and recipient are derived from the call session, and payloads are limited to 16 KB.
 - `GET /private/signals/:callId` — retrieve signaling data only for call participants; signals expire after five minutes.
 - `GET /private/ice-servers` — return short-lived Twilio Network Traversal Service ICE credentials. TURN relay traffic may incur Twilio usage charges.
-- `POST /private/admin/identity-status` — admin-only activation, suspension, or disabling of a private identity; disabling also deactivates its devices and ends active private calls.
+- `POST /private/admin/identity-status` — admin-only activation, suspension, or disabling of a private identity; device authentication is blocked while the identity is inactive, active calls are ended, and individual device revocation records are preserved.
 
 Private identity allocation uses a database-locked counter. Call creation locks both participants to prevent simultaneous duplicate calls. Ringing calls expire after 45 seconds; accepted calls have a four-hour safety limit. The frontend should use these endpoints instead of writing directly to Base44 PrivateIdentity, PrivateDirectory, PrivateCall, or PrivateSignal entities.
 

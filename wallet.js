@@ -102,6 +102,24 @@ async function initSchema() {
       ON call_charges(provider_call_id)
       WHERE provider_call_id IS NOT NULL;
 
+    CREATE TABLE IF NOT EXISTS voice_call_sessions (
+      call_sid TEXT PRIMARY KEY,
+      caller_user_id TEXT NOT NULL,
+      caller_identity TEXT NOT NULL,
+      destination TEXT NOT NULL,
+      call_type TEXT NOT NULL CHECK (call_type IN ('internal', 'external')),
+      status TEXT NOT NULL DEFAULT 'initiated',
+      dial_call_sid TEXT,
+      dial_status TEXT,
+      duration_seconds INTEGER,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      ended_at TIMESTAMPTZ,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_voice_call_sessions_user_created
+      ON voice_call_sessions(caller_user_id, created_at DESC);
+
     CREATE TABLE IF NOT EXISTS migration_audit (
       user_id              TEXT PRIMARY KEY,
       old_base44_balance   NUMERIC(12,2) NOT NULL,
@@ -1905,6 +1923,63 @@ router.post(
     } catch (error) {
       console.error("[wallet/admin/adjust] Error:", error.message || error);
       return res.status(500).json({ adjusted: false, error: "Could not apply wallet adjustment." });
+    }
+  }
+);
+
+// ============================================================
+// GET /wallet/admin/call-sessions
+// Server-side Twilio lifecycle records, including external calls that
+// may have ended after the browser closed before submitting a charge.
+// ============================================================
+
+router.get(
+  "/wallet/admin/call-sessions",
+  async (req, res) => {
+    if (req.authUser?.role !== "admin") {
+      return res.status(403).json({ error: "Admin access required." });
+    }
+    const parsedLimit = Number.parseInt(req.query.limit, 10);
+    const limit = Number.isInteger(parsedLimit)
+      ? Math.min(200, Math.max(1, parsedLimit))
+      : 100;
+    try {
+      const result = await pool.query(
+        `SELECT s.call_sid, s.caller_user_id, s.caller_identity,
+                s.destination, s.call_type, s.status, s.dial_call_sid,
+                s.dial_status, s.duration_seconds, s.created_at, s.ended_at,
+                c.amount AS charged_amount,
+                CASE
+                  WHEN c.id IS NOT NULL THEN 'charged'
+                  WHEN s.call_type = 'external' AND s.dial_status = 'completed' THEN 'not_charged'
+                  ELSE 'not_billable'
+                END AS billing_status
+         FROM voice_call_sessions s
+         LEFT JOIN call_charges c ON c.provider_call_id = s.dial_call_sid
+         ORDER BY s.created_at DESC
+         LIMIT $1`,
+        [limit]
+      );
+      return res.json({
+        calls: result.rows.map((row) => ({
+          callSid: row.call_sid,
+          callerUserId: row.caller_user_id,
+          callerIdentity: row.caller_identity,
+          destination: row.destination,
+          callType: row.call_type,
+          status: row.status,
+          dialCallSid: row.dial_call_sid,
+          dialStatus: row.dial_status,
+          durationSeconds: row.duration_seconds === null ? null : Number(row.duration_seconds),
+          chargedAmount: row.charged_amount === null ? null : Number(row.charged_amount),
+          billingStatus: row.billing_status,
+          createdAt: row.created_at,
+          endedAt: row.ended_at,
+        })),
+      });
+    } catch (error) {
+      console.error("[wallet/admin/call-sessions] Error:", error.message || error);
+      return res.status(500).json({ error: "Could not load server-side call sessions." });
     }
   }
 );

@@ -1218,6 +1218,247 @@ async function getVerifiedPstnCall({ providerCallId, user, destinationNumber }) 
   };
 }
 
+async function bindCallBillingSession({ callSessionId, userId, destinationNumber, parentCallSid }) {
+  await schemaReady;
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(callSessionId || "")) ||
+    !/^CA[0-9a-fA-F]{32}$/.test(String(parentCallSid || ""))
+  ) {
+    const error = new Error("Invalid call billing session context.");
+    error.statusCode = 400;
+    throw error;
+  }
+  const normalized = normalizeNigerianNumber(destinationNumber);
+  if (!normalized) {
+    const error = new Error("Invalid Nigerian destination number.");
+    error.statusCode = 400;
+    throw error;
+  }
+  const result = await pool.query(
+    `UPDATE call_billing_sessions
+     SET parent_call_sid = $1,
+         status = 'initiated',
+         expires_at = NOW() + (max_duration_seconds * INTERVAL '1 second') + INTERVAL '2 minutes',
+         updated_at = NOW()
+     WHERE id = $2 AND user_id = $3 AND destination_number = $4
+       AND expires_at > NOW()
+       AND (status = 'ready' OR (status = 'initiated' AND parent_call_sid = $1))
+     RETURNING max_duration_seconds`,
+    [parentCallSid, callSessionId, userId, normalized]
+  );
+  if (result.rows.length !== 1) {
+    const error = new Error("Call billing session is invalid, expired, or belongs to another account.");
+    error.statusCode = 409;
+    throw error;
+  }
+  return { maxDurationSeconds: Number(result.rows[0].max_duration_seconds) };
+}
+
+async function chargeCallSessionFromTwilio({ parentCallSid, dialCallSid, dialStatus }) {
+  await schemaReady;
+  const sessionResult = await pool.query(
+    "SELECT * FROM call_billing_sessions WHERE parent_call_sid = $1",
+    [parentCallSid]
+  );
+  const session = sessionResult.rows[0];
+  if (!session) return { charged: false, reason: "No pre-call billing session was attached." };
+  if (session.status === "charged") {
+    return {
+      charged: true,
+      idempotent: true,
+      cost: Number(session.amount || 0),
+      billedMinutes: Number(session.billed_minutes || 0),
+    };
+  }
+
+  if (dialStatus !== "completed" || !dialCallSid) {
+    await pool.query(
+      `UPDATE call_billing_sessions
+       SET status = 'not_billable', updated_at = NOW()
+       WHERE id = $1 AND status <> 'charged'`,
+      [session.id]
+    );
+    return { charged: false, reason: "The call did not complete." };
+  }
+
+  try {
+    // Never bill from the callback's duration field alone. Re-fetch the parent
+    // and completed PSTN child leg from Twilio REST before touching the wallet.
+    const verifiedCall = await getVerifiedPstnCall({
+      providerCallId: parentCallSid,
+      user: { id: session.user_id },
+      destinationNumber: session.destination_number,
+    });
+    if (verifiedCall.providerCallId !== dialCallSid) {
+      throw new Error("Twilio callback child CallSid does not match the verified PSTN leg.");
+    }
+
+    const billedMinutes = calculateBilledMinutes(verifiedCall.durationSeconds);
+    const ratePerMinute = Number(session.rate_per_minute);
+    const cost = calculateCost(billedMinutes, ratePerMinute);
+    if (billedMinutes <= 0 || cost <= 0) {
+      throw new Error("Twilio did not provide a chargeable call duration.");
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const locked = await client.query(
+        "SELECT * FROM call_billing_sessions WHERE id = $1 FOR UPDATE",
+        [session.id]
+      );
+      const currentSession = locked.rows[0];
+      if (!currentSession) {
+        await client.query("ROLLBACK");
+        return { charged: false, reason: "Call billing session no longer exists." };
+      }
+      if (currentSession.status === "charged") {
+        await client.query("ROLLBACK");
+        return {
+          charged: true,
+          idempotent: true,
+          cost: Number(currentSession.amount || cost),
+          billedMinutes: Number(currentSession.billed_minutes || billedMinutes),
+        };
+      }
+
+      const existingCharge = await client.query(
+        "SELECT user_id, amount, billed_minutes FROM call_charges WHERE provider_call_id = $1",
+        [verifiedCall.providerCallId]
+      );
+      if (existingCharge.rows.length > 0) {
+        const existing = existingCharge.rows[0];
+        if (existing.user_id !== session.user_id) {
+          await client.query("ROLLBACK");
+          return { charged: false, reason: "Twilio child call is already charged to another account." };
+        }
+        await client.query(
+          `UPDATE call_billing_sessions
+           SET status = 'charged', provider_call_id = $2,
+               duration_seconds = $3, billed_minutes = $4,
+               amount = $5, charged_at = NOW(), updated_at = NOW()
+           WHERE id = $1`,
+          [session.id, verifiedCall.providerCallId, verifiedCall.durationSeconds,
+            Number(existing.billed_minutes), Number(existing.amount)]
+        );
+        await client.query("COMMIT");
+        return {
+          charged: true,
+          idempotent: true,
+          cost: Number(existing.amount),
+          billedMinutes: Number(existing.billed_minutes),
+        };
+      }
+
+      await client.query(
+        "INSERT INTO wallets (user_id, balance) VALUES ($1, 0) ON CONFLICT (user_id) DO NOTHING",
+        [session.user_id]
+      );
+      const deduct = await client.query(
+        `UPDATE wallets
+         SET balance = balance - $1, updated_at = NOW()
+         WHERE user_id = $2 AND balance >= $1`,
+        [cost, session.user_id]
+      );
+      if (deduct.rowCount !== 1) {
+        await client.query(
+          `UPDATE call_billing_sessions
+           SET status = 'billing_review', duration_seconds = $2,
+               billed_minutes = $3, amount = $4, provider_call_id = $5,
+               updated_at = NOW()
+           WHERE id = $1`,
+          [session.id, verifiedCall.durationSeconds, billedMinutes, cost, verifiedCall.providerCallId]
+        );
+        await client.query("COMMIT");
+        return {
+          charged: false,
+          reviewRequired: true,
+          reason: "Available balance changed before the call charge could be committed.",
+          cost,
+        };
+      }
+
+      await client.query(
+        `INSERT INTO call_charges (
+           id, user_id, call_log_id, destination_number,
+           destination_network, duration_seconds, billed_minutes,
+           rate_per_minute, amount, provider, provider_call_id
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'twilio', $10)`,
+        [
+          "chg_" + Date.now() + "_" + Math.random().toString(36).slice(2, 10),
+          session.user_id,
+          `auto:${session.id}`,
+          session.destination_number,
+          session.destination_network,
+          verifiedCall.durationSeconds,
+          billedMinutes,
+          ratePerMinute,
+          cost,
+          verifiedCall.providerCallId,
+        ]
+      );
+      await client.query(
+        `UPDATE call_billing_sessions
+         SET status = 'charged', provider_call_id = $2,
+             duration_seconds = $3, billed_minutes = $4,
+             amount = $5, charged_at = NOW(), updated_at = NOW()
+         WHERE id = $1`,
+        [session.id, verifiedCall.providerCallId, verifiedCall.durationSeconds,
+          billedMinutes, cost]
+      );
+      await client.query("COMMIT");
+      return {
+        charged: true,
+        cost,
+        billedMinutes,
+        durationSeconds: verifiedCall.durationSeconds,
+      };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      if (error.code === "23505") {
+        const existing = await pool.query(
+          "SELECT user_id, amount, billed_minutes FROM call_charges WHERE provider_call_id = $1",
+          [verifiedCall.providerCallId]
+        );
+        const row = existing.rows[0];
+        if (row && row.user_id === session.user_id) {
+          await pool.query(
+            `UPDATE call_billing_sessions
+             SET status = 'charged', provider_call_id = $2,
+                 duration_seconds = $3, billed_minutes = $4,
+                 amount = $5, charged_at = NOW(), updated_at = NOW()
+             WHERE id = $1`,
+            [session.id, verifiedCall.providerCallId, verifiedCall.durationSeconds,
+              Number(row.billed_minutes), Number(row.amount)]
+          );
+          return {
+            charged: true,
+            idempotent: true,
+            cost: Number(row.amount),
+            billedMinutes: Number(row.billed_minutes),
+          };
+        }
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  } catch (error) {
+    console.error("[wallet/call-session] automatic billing review:", error.message || error);
+    await pool.query(
+      `UPDATE call_billing_sessions
+       SET status = 'billing_review', updated_at = NOW()
+       WHERE id = $1 AND status <> 'charged'`,
+      [session.id]
+    ).catch(() => {});
+    return {
+      charged: false,
+      reviewRequired: true,
+      reason: "Automatic billing could not verify or commit this call; it was flagged for review.",
+    };
+  }
+}
+
 router.post(
   "/wallet/charge",
   async (req, res) => {

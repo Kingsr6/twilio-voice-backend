@@ -92,7 +92,7 @@ The legacy `POST /wallet/migrate` endpoint is disabled unless the backend enviro
 
 ## Backend checks
 
-Run `npm run check` for JavaScript syntax checks and `npm test` for the built-in Node test suite. The suite currently covers Nigerian number normalization, network detection, per-minute rounding, and NGN charge calculation.
+Run `npm run check` for JavaScript syntax checks and `npm test` for the built-in Node test suite. The suite covers Nigerian number normalization, network detection, per-minute rounding, NGN charge calculation, and Flutterwave transaction-to-intent verification.
 
 ## Project documentation
 

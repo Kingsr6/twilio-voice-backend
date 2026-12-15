@@ -537,6 +537,43 @@ app.post("/voice/dial-status", async (req, res) => {
 // SECURE WALLET ROUTES
 // ============================================================
 
+app.get("/health/live", (req, res) => {
+  return res.status(200).json({ status: "ok" });
+});
+
+app.get("/health/ready", async (req, res) => {
+  const checks = {
+    database: false,
+    voice: Boolean(
+      TWILIO_ACCOUNT_SID &&
+      TWILIO_API_KEY &&
+      TWILIO_API_SECRET &&
+      TWILIO_TWIML_APP_SID &&
+      TWILIO_CALLER_ID &&
+      TWILIO_AUTH_TOKEN &&
+      BASE44_APP_ID
+    ),
+    payments: Boolean(FLW_SECRET_KEY),
+    privateCalling: false,
+  };
+  try {
+    await identityPool.query("SELECT 1");
+    await walletRouter.ensureReady();
+    const privateReady = await privateRouter.ensureReady();
+    checks.database = true;
+    checks.privateCalling = Boolean(privateReady);
+  } catch (error) {
+    console.error("[health/ready] Dependency check failed:", error.message || error);
+  }
+
+  const ready = checks.database && checks.voice;
+  return res.status(ready ? 200 : 503).json({
+    status: ready ? "ready" : "not_ready",
+    checks,
+    checkedAt: new Date().toISOString(),
+  });
+});
+
 app.use(walletRouter);
 app.use(privateRouter);
 

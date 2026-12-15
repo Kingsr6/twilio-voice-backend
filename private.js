@@ -584,21 +584,16 @@ router.post("/private/admin/identity-status", async (req, res) => {
         "UPDATE voice_identities SET status=$1 WHERE user_id=$2",
         [directoryStatus, userId]
       );
-      if (status === "active") {
-        await client.query(
-          "UPDATE private_devices SET status='active',last_seen_at=NOW() " +
-          "WHERE user_id=$1 AND status='inactive'",
-          [userId]
-        );
-      } else {
-        await client.query(
-          "UPDATE private_devices SET status='inactive' WHERE user_id=$1 AND status='active'",
-          [userId]
-        );
-      }
       if (status !== "active") {
+        // Re-enabling an identity must not silently re-enable devices that
+        // were previously revoked or disabled. Devices re-register separately.
         await client.query(
-          "UPDATE private_call_sessions SET status='failed',ended_at=NOW() " +
+          "UPDATE private_devices SET status='inactive',last_seen_at=NOW() WHERE user_id=$1",
+          [userId]
+        );
+        await client.query(
+          "UPDATE private_call_sessions SET status='failed',ended_at=NOW(), " +
+          "duration_seconds=CASE WHEN answered_at IS NULL THEN 0 ELSE GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (NOW()-answered_at)))::INTEGER) END " +
           "WHERE status IN ('ringing','accepted') AND (caller_user_id=$1 OR receiver_user_id=$1)",
           [userId]
         );

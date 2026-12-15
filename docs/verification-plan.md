@@ -42,7 +42,7 @@ This document is a test plan, not a record of tests already executed. Run the li
 | Valid internal call | Two active users call each other by client identity | Call connects |
 | Unknown caller identity | Send a signed test webhook with an unregistered caller identity | Call rejected |
 | Unknown recipient identity | Send a signed test webhook with an unregistered recipient identity | Call rejected |
-| Disabled identity | Disable a user's private/voice identity and attempt a call | Call rejected |
+| Disabled identity | Suspend a user from the admin UI, then attempt a Twilio internal call and a private call | Voice identities and private identities are disabled; new calls are rejected and active private calls are ended |
 | Inbound PSTN call | Call the configured Twilio number and route to an active client identity | Inbound call remains supported |
 
 ## 4. Private WebRTC authorization and reliability

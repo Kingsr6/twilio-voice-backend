@@ -1637,6 +1637,11 @@ router.get(
              SELECT user_id, SUM(amount) AS amount
              FROM call_charges WHERE status = 'successful'
              GROUP BY user_id
+           ),
+           adjustments AS (
+             SELECT user_id, SUM(amount) AS amount
+             FROM wallet_adjustments
+             GROUP BY user_id
            )
            SELECT ids.user_id,
                   COALESCE(w.balance, 0)::numeric(14,2) AS actual_balance,

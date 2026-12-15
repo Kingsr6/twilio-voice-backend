@@ -1282,6 +1282,28 @@ async function bindCallBillingSession({ callSessionId, userId, destinationNumber
   return { maxDurationSeconds: Number(result.rows[0].max_duration_seconds) };
 }
 
+async function bindLatestCallBillingSession({ userId, destinationNumber, parentCallSid }) {
+  await schemaReady;
+  const normalized = normalizeNigerianNumber(destinationNumber);
+  if (!normalized) return null;
+  const result = await pool.query(
+    `SELECT id
+     FROM call_billing_sessions
+     WHERE user_id = $1 AND destination_number = $2
+       AND status = 'ready' AND expires_at > NOW()
+     ORDER BY created_at DESC
+     LIMIT 1`,
+    [userId, normalized]
+  );
+  if (!result.rows[0]) return null;
+  return bindCallBillingSession({
+    callSessionId: result.rows[0].id,
+    userId,
+    destinationNumber: normalized,
+    parentCallSid,
+  });
+}
+
 async function chargeCallSessionFromTwilio({ parentCallSid, dialCallSid, dialStatus }) {
   await schemaReady;
   const sessionResult = await pool.query(
@@ -3109,6 +3131,7 @@ router.post(
 // ============================================================
 
 router.bindCallBillingSession = bindCallBillingSession;
+router.bindLatestCallBillingSession = bindLatestCallBillingSession;
 router.chargeCallSessionFromTwilio = chargeCallSessionFromTwilio;
 
 module.exports = router;

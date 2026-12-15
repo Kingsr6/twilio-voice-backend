@@ -299,7 +299,14 @@ function validateTwilioWebhook(req) {
   );
 }
 
-async function createVoiceCallSession({ callSid, callerIdentity, destination, callType, direction = "outgoing" }) {
+async function createVoiceCallSession({
+  callSid,
+  callerIdentity,
+  receiverIdentity = null,
+  destination,
+  callType,
+  direction = "outgoing",
+}) {
   if (!(await voiceIdentitySchemaReady) || !(await walletRouter.ensureReady())) {
     throw new Error("Voice call session storage is unavailable.");
   }
@@ -315,12 +322,28 @@ async function createVoiceCallSession({ callSid, callerIdentity, destination, ca
   if (caller.rows.length !== 1) {
     throw new Error("Caller identity is not authorized.");
   }
+
+  let receiverUserId = null;
+  if (receiverIdentity) {
+    const receiver = await identityPool.query(
+      `SELECT user_id
+       FROM voice_identities
+       WHERE identity = $1 AND status = 'active'`,
+      [receiverIdentity]
+    );
+    if (receiver.rows.length !== 1) {
+      throw new Error("Receiver identity is not authorized.");
+    }
+    receiverUserId = receiver.rows[0].user_id;
+  }
+
   await identityPool.query(
     `INSERT INTO voice_call_sessions (
-       call_sid, caller_user_id, caller_identity, destination, call_type, direction, status
-     ) VALUES ($1, $2, $3, $4, $5, $6, 'initiated')
+       call_sid, caller_user_id, receiver_user_id, caller_identity,
+       destination, call_type, direction, status
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'initiated')
      ON CONFLICT (call_sid) DO NOTHING`,
-    [callSid, caller.rows[0].user_id, callerIdentity, destination, callType, direction]
+    [callSid, caller.rows[0].user_id, receiverUserId, callerIdentity, destination, callType, direction]
   );
   return caller.rows[0].user_id;
 }
@@ -402,6 +425,7 @@ app.post("/voice", async (req, res) => {
             await createVoiceCallSession({
               callSid: req.body.CallSid,
               callerIdentity,
+              receiverIdentity: clientId,
               destination: `client:${clientId}`,
               callType: "internal",
             });
@@ -588,7 +612,15 @@ app.get("/wallet/call-history", walletRouter.authMiddleware, async (req, res) =>
     const parsedLimit = Number.parseInt(req.query.limit, 10);
     const limit = Number.isInteger(parsedLimit) ? Math.min(200, Math.max(1, parsedLimit)) : 100;
     const result = await walletRouter.dbPool.query(
-      `SELECT s.call_sid, s.caller_identity, s.destination, s.call_type, s.direction,
+      `SELECT s.call_sid, s.caller_identity,
+              CASE WHEN s.receiver_user_id = $1
+                THEN s.caller_identity
+                ELSE regexp_replace(s.destination, '^client:', '')
+              END AS user_destination,
+              s.call_type,
+              CASE WHEN s.direction = 'incoming' OR s.receiver_user_id = $1
+                THEN 'incoming' ELSE 'outgoing'
+              END AS user_direction,
               s.status, s.dial_status, s.dial_call_sid,
               COALESCE(s.duration_seconds, c.duration_seconds) AS duration_seconds,
               s.created_at, s.ended_at,
@@ -607,7 +639,7 @@ app.get("/wallet/call-history", walletRouter.authMiddleware, async (req, res) =>
        LEFT JOIN call_charges c ON c.provider_call_id = s.dial_call_sid
        LEFT JOIN call_billing_sessions b
          ON b.parent_call_sid = s.call_sid AND b.user_id = s.caller_user_id
-       WHERE s.caller_user_id = $1
+       WHERE s.caller_user_id = $1 OR s.receiver_user_id = $1
        ORDER BY s.created_at DESC
        LIMIT $2`,
       [req.authUserId, limit]
@@ -620,7 +652,7 @@ app.get("/wallet/call-history", walletRouter.authMiddleware, async (req, res) =>
         callSid: row.call_sid,
         providerCallId: row.dial_call_sid,
         callerIdentity: row.caller_identity,
-        destinationNumber: row.destination,
+        destinationNumber: row.user_destination,
         callType: row.call_type,
         direction: "outgoing",
         status: row.dial_status || row.status,

@@ -86,7 +86,7 @@ The legacy `POST /wallet/migrate` endpoint is disabled unless the backend enviro
 ## Health checks
 
 - `GET /health/live` — process liveness; no credentials or database access.
-- `GET /health/ready` — dependency readiness for the database and core Twilio/Base44 voice configuration, plus separate payment and private-calling check flags. It returns HTTP 503 when the database or core voice configuration is unavailable. It does not expose secrets.
+- `GET /health/ready` — dependency readiness for the database, core Twilio/Base44 voice configuration, voice identity directory schema, and private-calling schema, plus a separate payment configuration flag. It returns HTTP 503 when a core dependency is unavailable. It does not expose secrets.
 
 
 ## Backend checks

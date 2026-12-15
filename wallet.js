@@ -1542,6 +1542,139 @@ router.get(
 );
 
 // ============================================================
+// GET /wallet/admin/reconciliation
+// Read-only reconciliation of wallet balances against migrated opening
+// balances, successful funding credits, and successful call charges.
+// ============================================================
+
+router.get(
+  "/wallet/admin/reconciliation",
+  async (req, res) => {
+    if (req.authUser?.role !== "admin") {
+      return res.status(403).json({ error: "Admin access required." });
+    }
+
+    try {
+      const [summaryResult, mismatchResult, pendingResult] = await Promise.all([
+        pool.query(
+          `WITH user_ids AS (
+             SELECT user_id FROM wallets
+             UNION SELECT user_id FROM migration_audit
+             UNION SELECT user_id FROM funding_credits
+             UNION SELECT user_id FROM call_charges
+           ),
+           credits AS (
+             SELECT user_id, SUM(amount) AS amount
+             FROM funding_credits WHERE status = 'successful'
+             GROUP BY user_id
+           ),
+           charges AS (
+             SELECT user_id, SUM(amount) AS amount
+             FROM call_charges WHERE status = 'successful'
+             GROUP BY user_id
+           ),
+           balances AS (
+             SELECT ids.user_id,
+                    COALESCE(w.balance, 0) AS actual_balance,
+                    COALESCE(m.migrated_pg_balance, 0)
+                      + COALESCE(c.amount, 0)
+                      - COALESCE(ch.amount, 0) AS expected_balance,
+                    (w.user_id IS NULL) AS missing_wallet
+             FROM user_ids ids
+             LEFT JOIN wallets w ON w.user_id = ids.user_id
+             LEFT JOIN migration_audit m
+               ON m.user_id = ids.user_id AND m.status = 'migrated'
+             LEFT JOIN credits c ON c.user_id = ids.user_id
+             LEFT JOIN charges ch ON ch.user_id = ids.user_id
+           )
+           SELECT COUNT(*)::integer AS accounts_checked,
+                  COUNT(*) FILTER (
+                    WHERE ABS(actual_balance - expected_balance) > 0.01
+                       OR missing_wallet
+                  )::integer AS mismatch_count,
+                  COUNT(*) FILTER (WHERE missing_wallet)::integer AS missing_wallet_count,
+                  COALESCE(SUM(actual_balance), 0)::numeric(14,2) AS actual_total,
+                  COALESCE(SUM(expected_balance), 0)::numeric(14,2) AS expected_total
+           FROM balances`
+        ),
+        pool.query(
+          `WITH user_ids AS (
+             SELECT user_id FROM wallets
+             UNION SELECT user_id FROM migration_audit
+             UNION SELECT user_id FROM funding_credits
+             UNION SELECT user_id FROM call_charges
+           ),
+           credits AS (
+             SELECT user_id, SUM(amount) AS amount
+             FROM funding_credits WHERE status = 'successful'
+             GROUP BY user_id
+           ),
+           charges AS (
+             SELECT user_id, SUM(amount) AS amount
+             FROM call_charges WHERE status = 'successful'
+             GROUP BY user_id
+           )
+           SELECT ids.user_id,
+                  COALESCE(w.balance, 0)::numeric(14,2) AS actual_balance,
+                  (COALESCE(m.migrated_pg_balance, 0)
+                    + COALESCE(c.amount, 0)
+                    - COALESCE(ch.amount, 0))::numeric(14,2) AS expected_balance,
+                  (w.user_id IS NULL) AS missing_wallet
+           FROM user_ids ids
+           LEFT JOIN wallets w ON w.user_id = ids.user_id
+           LEFT JOIN migration_audit m
+             ON m.user_id = ids.user_id AND m.status = 'migrated'
+           LEFT JOIN credits c ON c.user_id = ids.user_id
+           LEFT JOIN charges ch ON ch.user_id = ids.user_id
+           WHERE ABS(COALESCE(w.balance, 0) -
+             (COALESCE(m.migrated_pg_balance, 0)
+              + COALESCE(c.amount, 0)
+              - COALESCE(ch.amount, 0))) > 0.01
+              OR w.user_id IS NULL
+           ORDER BY ABS(COALESCE(w.balance, 0) -
+             (COALESCE(m.migrated_pg_balance, 0)
+              + COALESCE(c.amount, 0)
+              - COALESCE(ch.amount, 0))) DESC
+           LIMIT 100`
+        ),
+        pool.query(
+          `SELECT COUNT(*)::integer AS pending_count,
+                  COALESCE(SUM(amount), 0)::numeric(14,2) AS pending_amount
+           FROM payment_intents
+           WHERE status = 'pending'`
+        ),
+      ]);
+
+      const summary = summaryResult.rows[0] || {};
+      const pending = pendingResult.rows[0] || {};
+      return res.json({
+        currency: "NGN",
+        accountsChecked: Number(summary.accounts_checked || 0),
+        mismatchCount: Number(summary.mismatch_count || 0),
+        missingWalletCount: Number(summary.missing_wallet_count || 0),
+        actualWalletTotal: Number(summary.actual_total || 0),
+        expectedWalletTotal: Number(summary.expected_total || 0),
+        pendingPayments: {
+          count: Number(pending.pending_count || 0),
+          amount: Number(pending.pending_amount || 0),
+          note: "Pending intents are not treated as wallet credits.",
+        },
+        mismatches: mismatchResult.rows.map((row) => ({
+          userId: row.user_id,
+          actualBalance: Number(row.actual_balance || 0),
+          expectedBalance: Number(row.expected_balance || 0),
+          missingWallet: row.missing_wallet === true,
+        })),
+        source: "neon_wallets_funding_credits_call_charges_migration_audit",
+      });
+    } catch (error) {
+      console.error("[wallet/admin/reconciliation] Error:", error.message || error);
+      return res.status(500).json({ error: "Could not reconcile wallet balances." });
+    }
+  }
+);
+
+// ============================================================
 // WALLET MIGRATION
 //
 // Base44 User.balance → Neon wallets.balance

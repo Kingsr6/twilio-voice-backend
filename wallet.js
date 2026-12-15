@@ -630,6 +630,35 @@ router.post(
       });
     }
 
+    // Confirm the caller owns a real payment intent before using the provider
+    // secret to query a transaction. The intent is locked and rechecked after
+    // Flutterwave verification to protect against concurrent credit attempts.
+    try {
+      const preflight = await pool.query(
+        "SELECT user_id,status FROM payment_intents WHERE tx_ref=$1",
+        [String(tx_ref)]
+      );
+      const intent = preflight.rows[0];
+      if (!intent || intent.user_id !== userId) {
+        return res.status(404).json({
+          credited: false,
+          error: "Payment intent was not found for this account.",
+        });
+      }
+      if (!["pending", "credited"].includes(intent.status)) {
+        return res.status(409).json({
+          credited: false,
+          error: "This payment intent is not eligible for verification.",
+        });
+      }
+    } catch (error) {
+      console.error("[wallet/credit] Payment intent preflight failed:", error.message || error);
+      return res.status(500).json({
+        credited: false,
+        error: "Could not verify the payment intent.",
+      });
+    }
+
     let transaction;
 
     // Verify with Flutterwave BEFORE opening a DB transaction.

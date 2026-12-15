@@ -622,7 +622,7 @@ app.get("/health/ready", async (req, res) => {
     console.error("[health/ready] Dependency check failed:", error.message || error);
   }
 
-  const ready = checks.database && checks.voice;
+  const ready = checks.database && checks.voice && checks.privateCalling;
   return res.status(ready ? 200 : 503).json({
     status: ready ? "ready" : "not_ready",
     checks,

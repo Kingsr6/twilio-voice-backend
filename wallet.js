@@ -799,7 +799,7 @@ router.post(
             `SELECT user_id, tx_ref, amount, status
              FROM funding_credits
              WHERE flw_transaction_id = $1`,
-            [String(transaction.id || transaction_id)]
+            [verifiedTransactionId]
           );
 
           // A duplicate Flutterwave transaction is successful only when the
@@ -848,7 +848,7 @@ router.post(
              credited_at = NOW()
          WHERE id = $2
            AND status = 'pending'`,
-        [String(transaction.id || transaction_id), intent.id]
+        [verifiedTransactionId, intent.id]
       );
 
       if (markResult.rowCount !== 1) {

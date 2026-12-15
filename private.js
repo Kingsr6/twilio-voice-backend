@@ -195,12 +195,15 @@ function normalizeGcId(value) {
 
 async function getOrCreatePrivateIdentity(userId, displayName) {
   const client = await pool.connect();
+  const safeName = cleanDisplayName(displayName);
   try {
     await client.query("BEGIN");
-    await client.query("INSERT INTO private_gc_counter(id,value) VALUES(1,10000000) ON CONFLICT(id) DO NOTHING");
-    const counter = await client.query("SELECT value FROM private_gc_counter WHERE id=1 FOR UPDATE");
-    const existing = await client.query(
-      "SELECT user_id,gc_id,status FROM private_identities WHERE user_id=$1",
+
+    // Existing users lock only their own identity row. The global counter lock
+    // is reserved for first-time allocation, avoiding needless serialization of
+    // routine identity reads and device heartbeats.
+    let existing = await client.query(
+      "SELECT user_id,gc_id,status FROM private_identities WHERE user_id=$1 FOR UPDATE",
       [userId]
     );
 
@@ -209,7 +212,27 @@ async function getOrCreatePrivateIdentity(userId, displayName) {
       await client.query(
         "INSERT INTO private_directory(gc_id,display_name,status,updated_at) VALUES($1,$2,$3,NOW()) " +
         "ON CONFLICT(gc_id) DO UPDATE SET display_name=EXCLUDED.display_name,status=EXCLUDED.status,updated_at=NOW()",
-        [row.gc_id, cleanDisplayName(displayName), row.status === "active" ? "active" : "inactive"]
+        [row.gc_id, safeName, row.status === "active" ? "active" : "inactive"]
+      );
+      await client.query("COMMIT");
+      return row;
+    }
+
+    // Serialize only new ID allocation, then re-check because another request
+    // for this same user may have allocated the identity while we waited.
+    await client.query("INSERT INTO private_gc_counter(id,value) VALUES(1,10000000) ON CONFLICT(id) DO NOTHING");
+    const counter = await client.query("SELECT value FROM private_gc_counter WHERE id=1 FOR UPDATE");
+    existing = await client.query(
+      "SELECT user_id,gc_id,status FROM private_identities WHERE user_id=$1 FOR UPDATE",
+      [userId]
+    );
+
+    if (existing.rows.length) {
+      const row = existing.rows[0];
+      await client.query(
+        "INSERT INTO private_directory(gc_id,display_name,status,updated_at) VALUES($1,$2,$3,NOW()) " +
+        "ON CONFLICT(gc_id) DO UPDATE SET display_name=EXCLUDED.display_name,status=EXCLUDED.status,updated_at=NOW()",
+        [row.gc_id, safeName, row.status === "active" ? "active" : "inactive"]
       );
       await client.query("COMMIT");
       return row;
@@ -232,18 +255,18 @@ async function getOrCreatePrivateIdentity(userId, displayName) {
     );
     await client.query(
       "INSERT INTO private_directory(gc_id,display_name,status) VALUES($1,$2,'active')",
-      [gcId, cleanDisplayName(displayName)]
+      [gcId, safeName]
     );
     await client.query("COMMIT");
     return { user_id: userId, gc_id: gcId, status: "active" };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     if (error.code === "23505") {
-      const existing = await pool.query(
+      const existingAfterRace = await pool.query(
         "SELECT user_id,gc_id,status FROM private_identities WHERE user_id=$1",
         [userId]
       );
-      if (existing.rows[0]) return existing.rows[0];
+      if (existingAfterRace.rows[0]) return existingAfterRace.rows[0];
     }
     throw error;
   } finally {

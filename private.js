@@ -636,7 +636,7 @@ router.post("/private/admin/identity-status", async (req, res) => {
         // Re-enabling an identity must not silently re-enable devices that
         // were previously revoked or disabled. Devices re-register separately.
         await client.query(
-          "UPDATE private_devices SET status='inactive',last_seen_at=NOW() WHERE user_id=$1",
+          "UPDATE private_devices SET status='inactive',last_seen_at=NOW() WHERE user_id=$1 AND status <> 'revoked'",
           [userId]
         );
         await client.query(

@@ -1448,7 +1448,28 @@ router.get(
         [req.authUserId, limit]
       );
 
+      const adjustmentsResult = await pool.query(
+        `SELECT id, amount, reason, admin_user_id, adjustment_ref, currency, created_at
+         FROM wallet_adjustments
+         WHERE user_id = $1
+         ORDER BY created_at DESC
+         LIMIT $2`,
+        [req.authUserId, limit]
+      );
+
       const transactions = [
+        ...adjustmentsResult.rows.map((adjustment) => ({
+          id: `adjustment-${adjustment.id}`,
+          type: "admin_adjustment",
+          amount: Number(adjustment.amount),
+          currency: adjustment.currency || "NGN",
+          status: "successful",
+          description: adjustment.reason,
+          payment_method: "Admin adjustment",
+          adjustment_ref: adjustment.adjustment_ref,
+          admin_user_id: adjustment.admin_user_id,
+          created_at: adjustment.created_at,
+        })),
         ...creditsResult.rows.map((credit) => ({
           id: `funding-${credit.id}`,
           type: "funding",

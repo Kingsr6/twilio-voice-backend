@@ -40,6 +40,7 @@ All wallet endpoints require Base44 bearer authentication.
 - `GET /wallet/admin/reconciliation` — admin-only, reconciles balances against migration opening balances, funding credits, call charges, and admin adjustments; pending payment intents are shown separately.
 - `POST /wallet/admin/adjust` — admin-only, atomic and idempotent wallet adjustment with a required reason and adjustment reference.
 - `GET /wallet/admin/adjustments` — admin-only adjustment audit history.
+- `GET /wallet/admin/call-sessions` — admin-only server-side call lifecycle and billing-status review.
 
 ## Voice endpoints
 

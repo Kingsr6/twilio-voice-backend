@@ -1786,7 +1786,6 @@ router.get(
           description: adjustment.reason,
           payment_method: "Admin adjustment",
           adjustment_ref: adjustment.adjustment_ref,
-          admin_user_id: adjustment.admin_user_id,
           created_at: adjustment.created_at,
         })),
         ...creditsResult.rows.map((credit) => ({

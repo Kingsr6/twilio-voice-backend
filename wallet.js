@@ -111,6 +111,7 @@ async function initSchema() {
       caller_identity TEXT NOT NULL,
       destination TEXT NOT NULL,
       call_type TEXT NOT NULL CHECK (call_type IN ('internal', 'external')),
+      direction TEXT NOT NULL DEFAULT 'outgoing' CHECK (direction IN ('incoming', 'outgoing')),
       status TEXT NOT NULL DEFAULT 'initiated',
       dial_call_sid TEXT,
       dial_status TEXT,
@@ -119,6 +120,9 @@ async function initSchema() {
       ended_at TIMESTAMPTZ,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    ALTER TABLE voice_call_sessions
+      ADD COLUMN IF NOT EXISTS direction TEXT NOT NULL DEFAULT 'outgoing';
 
     CREATE INDEX IF NOT EXISTS idx_voice_call_sessions_user_created
       ON voice_call_sessions(caller_user_id, created_at DESC);

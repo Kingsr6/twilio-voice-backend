@@ -314,6 +314,9 @@ function validateTwilioWebhook(req) {
 }
 
 async function createVoiceCallSession({ callSid, callerIdentity, destination, callType }) {
+  if (!(await voiceIdentitySchemaReady)) {
+    throw new Error("Voice call session storage is unavailable.");
+  }
   if (!/^CA[0-9a-fA-F]{32}$/.test(String(callSid || ""))) {
     throw new Error("Invalid Twilio parent CallSid.");
   }
@@ -411,7 +414,7 @@ app.post("/voice", async (req, res) => {
           twiml.say("This internal call is not authorized or the user is unavailable.");
           twiml.hangup();
         } else {
-          const callerUserId = await createVoiceCallSession({
+          await createVoiceCallSession({
             callSid: req.body.CallSid,
             callerIdentity,
             destination: `client:${clientId}`,
@@ -475,7 +478,7 @@ app.post("/voice/dial-status", async (req, res) => {
     if (
       !/^CA[0-9a-fA-F]{32}$/.test(parentCallSid) ||
       (dialCallSid && !/^CA[0-9a-fA-F]{32}$/.test(dialCallSid)) ||
-      !/^(completed|busy|no-answer|failed|canceled)$/.test(dialStatus) ||
+      !/^(completed|answered|busy|no-answer|failed|canceled)$/.test(dialStatus) ||
       (duration !== null && (!Number.isInteger(duration) || duration < 0))
     ) {
       return res.status(400).type("text/plain").send("Invalid call status payload.");

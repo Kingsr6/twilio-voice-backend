@@ -91,6 +91,17 @@ async function initSchema() {
       created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
+    -- Keep schema upgrades idempotent for both fresh and existing databases.
+    ALTER TABLE payment_intents
+      ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'NGN';
+
+    ALTER TABLE call_charges
+      ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'NGN';
+
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_call_charges_provider_call_id
+      ON call_charges(provider_call_id)
+      WHERE provider_call_id IS NOT NULL;
+
     CREATE TABLE IF NOT EXISTS migration_audit (
       user_id              TEXT PRIMARY KEY,
       old_base44_balance   NUMERIC(12,2) NOT NULL,

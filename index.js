@@ -335,42 +335,73 @@ async function createVoiceCallSession({
   if (!/^CA[0-9a-fA-F]{32}$/.test(String(callSid || ""))) {
     throw new Error("Invalid Twilio parent CallSid.");
   }
-  const caller = await identityPool.query(
-    `SELECT user_id
-     FROM voice_identities
-     WHERE identity = $1 AND status = 'active'`,
-    [callerIdentity]
-  );
-  if (caller.rows.length !== 1) {
-    throw new Error("Caller identity is not authorized.");
-  }
 
-  let receiverUserId = null;
-  if (receiverIdentity) {
-    const receiver = await identityPool.query(
-      `SELECT user_id
-       FROM voice_identities
-       WHERE identity = $1 AND status = 'active'`,
-      [receiverIdentity]
+  const client = await identityPool.connect();
+  try {
+    await client.query("BEGIN");
+    const callerLookup = await client.query(
+      "SELECT user_id FROM voice_identities WHERE identity=$1",
+      [callerIdentity]
     );
-    if (receiver.rows.length !== 1) {
-      throw new Error("Receiver identity is not authorized.");
+    if (callerLookup.rows.length !== 1) {
+      throw new Error("Caller identity is not authorized.");
     }
-    receiverUserId = receiver.rows[0].user_id;
-    if (receiverUserId === caller.rows[0].user_id) {
-      throw new Error("A user cannot call another identity belonging to the same account.");
-    }
-  }
 
-  await identityPool.query(
-    `INSERT INTO voice_call_sessions (
-       call_sid, caller_user_id, receiver_user_id, caller_identity,
-       destination, call_type, direction, status
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'initiated')
-     ON CONFLICT (call_sid) DO NOTHING`,
-    [callSid, caller.rows[0].user_id, receiverUserId, callerIdentity, destination, callType, direction]
-  );
-  return caller.rows[0].user_id;
+    let receiverUserId = null;
+    if (receiverIdentity) {
+      const receiverLookup = await client.query(
+        "SELECT user_id FROM voice_identities WHERE identity=$1",
+        [receiverIdentity]
+      );
+      if (receiverLookup.rows.length !== 1) {
+        throw new Error("Receiver identity is not authorized.");
+      }
+      receiverUserId = receiverLookup.rows[0].user_id;
+    }
+
+    const lockIds = [callerLookup.rows[0].user_id, receiverUserId].filter(Boolean).sort();
+    for (const userId of lockIds) {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [userId]);
+    }
+
+    const caller = await client.query(
+      "SELECT user_id FROM voice_identities WHERE identity=$1 AND status='active' FOR UPDATE",
+      [callerIdentity]
+    );
+    if (caller.rows.length !== 1) {
+      throw new Error("Caller identity is not active.");
+    }
+
+    if (receiverIdentity) {
+      const receiver = await client.query(
+        "SELECT user_id FROM voice_identities WHERE identity=$1 AND status='active' FOR UPDATE",
+        [receiverIdentity]
+      );
+      if (receiver.rows.length !== 1) {
+        throw new Error("Receiver identity is not active.");
+      }
+      receiverUserId = receiver.rows[0].user_id;
+      if (receiverUserId === caller.rows[0].user_id) {
+        throw new Error("A user cannot call another identity belonging to the same account.");
+      }
+    }
+
+    await client.query(
+      `INSERT INTO voice_call_sessions (
+         call_sid, caller_user_id, receiver_user_id, caller_identity,
+         destination, call_type, direction, status
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'initiated')
+       ON CONFLICT (call_sid) DO NOTHING`,
+      [callSid, caller.rows[0].user_id, receiverUserId, callerIdentity, destination, callType, direction]
+    );
+    await client.query("COMMIT");
+    return caller.rows[0].user_id;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 function normalizeNigeriaNumber(value) {

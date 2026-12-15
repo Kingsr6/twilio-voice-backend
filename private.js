@@ -558,33 +558,50 @@ router.post("/private/signals", async (req, res) => {
       Buffer.byteLength(JSON.stringify(payload), "utf8") > 16384) {
     return res.status(400).json({ error: "Signal payload must be a JSON object under 16 KB." });
   }
+
+  const client = await pool.connect();
   try {
-    const call = await pool.query(
-      "SELECT caller_user_id,receiver_user_id,status FROM private_call_sessions WHERE call_id=$1",
+    await client.query("BEGIN");
+    const call = await client.query(
+      "SELECT caller_user_id,receiver_user_id,status FROM private_call_sessions WHERE call_id=$1 FOR UPDATE",
       [callId]
     );
     const row = call.rows[0];
-    if (!row) return res.status(404).json({ error: "Private call not found." });
+    if (!row) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Private call not found." });
+    }
     const isCaller = row.caller_user_id === req.authUserId;
     const isReceiver = row.receiver_user_id === req.authUserId;
-    if (!isCaller && !isReceiver) return res.status(403).json({ error: "You are not a participant in this call." });
+    if (!isCaller && !isReceiver) {
+      await client.query("ROLLBACK");
+      return res.status(403).json({ error: "You are not a participant in this call." });
+    }
     if (!["ringing", "accepted"].includes(row.status)) {
+      await client.query("ROLLBACK");
       return res.status(409).json({ error: "This call is no longer accepting signals." });
     }
-    if ((kind === "offer" && !isCaller) || (kind === "answer" && !isReceiver) ||
+    if ((kind === "offer" && !isCaller && row.status === "ringing") ||
+        (kind === "answer" && !isReceiver) ||
         (kind === "reject" && !isReceiver)) {
+      await client.query("ROLLBACK");
       return res.status(403).json({ error: "This signal is not allowed from your side of the call." });
     }
+
     const recipientId = isCaller ? row.receiver_user_id : row.caller_user_id;
-    const created = await pool.query(
+    const created = await client.query(
       "INSERT INTO private_call_signals(call_id,sender_user_id,recipient_user_id,signal_type,payload) " +
       "VALUES($1,$2,$3,$4,$5::jsonb) RETURNING id,created_at",
       [callId, req.authUserId, recipientId, kind, JSON.stringify(payload)]
     );
+    await client.query("COMMIT");
     return res.status(201).json({ id: created.rows[0].id, kind: kind, createdAt: created.rows[0].created_at });
   } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
     console.error("[private/signals] Create error:", error.message || error);
     return res.status(500).json({ error: "Could not send private signal." });
+  } finally {
+    client.release();
   }
 });
 

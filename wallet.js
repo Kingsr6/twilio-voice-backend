@@ -1590,9 +1590,10 @@ router.get(
            SELECT COUNT(*)::integer AS accounts_checked,
                   COUNT(*) FILTER (
                     WHERE ABS(actual_balance - expected_balance) > 0.01
-                       OR missing_wallet
                   )::integer AS mismatch_count,
-                  COUNT(*) FILTER (WHERE missing_wallet)::integer AS missing_wallet_count,
+                  COUNT(*) FILTER (
+                    WHERE missing_wallet AND expected_balance > 0.01
+                  )::integer AS missing_wallet_count,
                   COALESCE(SUM(actual_balance), 0)::numeric(14,2) AS actual_total,
                   COALESCE(SUM(expected_balance), 0)::numeric(14,2) AS expected_total
            FROM balances`
@@ -1630,7 +1631,10 @@ router.get(
              (COALESCE(m.migrated_pg_balance, 0)
               + COALESCE(c.amount, 0)
               - COALESCE(ch.amount, 0))) > 0.01
-              OR w.user_id IS NULL
+              OR (w.user_id IS NULL AND
+                (COALESCE(m.migrated_pg_balance, 0)
+                 + COALESCE(c.amount, 0)
+                 - COALESCE(ch.amount, 0)) > 0.01)
            ORDER BY ABS(COALESCE(w.balance, 0) -
              (COALESCE(m.migrated_pg_balance, 0)
               + COALESCE(c.amount, 0)

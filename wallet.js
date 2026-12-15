@@ -111,6 +111,20 @@ async function initSchema() {
       created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
+    CREATE TABLE IF NOT EXISTS wallet_adjustments (
+      id              TEXT PRIMARY KEY,
+      adjustment_ref  TEXT NOT NULL UNIQUE,
+      user_id         TEXT NOT NULL,
+      admin_user_id   TEXT NOT NULL,
+      amount          NUMERIC(12,2) NOT NULL,
+      reason          TEXT NOT NULL,
+      currency        TEXT NOT NULL DEFAULT 'NGN',
+      created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_wallet_adjustments_user_created
+      ON wallet_adjustments(user_id, created_at DESC);
+
     CREATE INDEX IF NOT EXISTS idx_payment_intents_user
       ON payment_intents(user_id);
 
@@ -1674,6 +1688,183 @@ router.get(
     } catch (error) {
       console.error("[wallet/admin/reconciliation] Error:", error.message || error);
       return res.status(500).json({ error: "Could not reconcile wallet balances." });
+    }
+  }
+);
+
+// ============================================================
+// ADMIN WALLET ADJUSTMENT
+// Adjustments are ledgered and applied atomically; never write Base44 balance.
+// ============================================================
+
+router.post(
+  "/wallet/admin/adjust",
+  createRateLimiter({
+    windowMs: 10 * 60 * 1000,
+    max: 20,
+    key: (req) => req.authUserId || req.ip,
+    message: "Too many wallet adjustment attempts.",
+  }),
+  async (req, res) => {
+    if (req.authUser?.role !== "admin") {
+      return res.status(403).json({ error: "Admin access required." });
+    }
+
+    const userId = String(req.body.user_id || "").trim();
+    const adjustmentRef = String(req.body.adjustment_ref || "").trim();
+    const reason = String(req.body.reason || "").trim();
+    const amount = Number(req.body.amount);
+
+    if (!userId || !/^[A-Za-z0-9_-]{8,100}$/.test(adjustmentRef)) {
+      return res.status(400).json({
+        adjusted: false,
+        error: "user_id and a valid adjustment_ref are required.",
+      });
+    }
+    if (
+      !Number.isFinite(amount) ||
+      amount === 0 ||
+      Math.abs(amount) > 1000000 ||
+      Math.abs(amount * 100 - Math.round(amount * 100)) > 0.000001
+    ) {
+      return res.status(400).json({
+        adjusted: false,
+        error: "amount must be a non-zero NGN value with at most two decimal places, up to ₦1,000,000.",
+      });
+    }
+    if (reason.length < 3 || reason.length > 500) {
+      return res.status(400).json({
+        adjusted: false,
+        error: "A reason between 3 and 500 characters is required.",
+      });
+    }
+
+    try {
+      const targetUser = await req.base44Client.entities.User.get(userId);
+      if (!targetUser?.id) {
+        return res.status(404).json({ adjusted: false, error: "Target user was not found." });
+      }
+
+      await ensureWallet(userId);
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+
+        // Lock the wallet before checking the idempotency key so concurrent
+        // adjustments for the same account serialize safely.
+        const walletResult = await client.query(
+          "SELECT balance FROM wallets WHERE user_id = $1 FOR UPDATE",
+          [userId]
+        );
+        const existingResult = await client.query(
+          "SELECT * FROM wallet_adjustments WHERE adjustment_ref = $1",
+          [adjustmentRef]
+        );
+
+        if (existingResult.rows.length > 0) {
+          const existing = existingResult.rows[0];
+          await client.query("ROLLBACK");
+          if (
+            existing.user_id !== userId ||
+            existing.admin_user_id !== req.authUserId ||
+            Number(existing.amount) !== amount ||
+            existing.reason !== reason
+          ) {
+            return res.status(409).json({
+              adjusted: false,
+              error: "This adjustment reference has already been used for a different adjustment.",
+            });
+          }
+          const current = await pool.query(
+            "SELECT balance FROM wallets WHERE user_id = $1",
+            [userId]
+          );
+          return res.json({
+            adjusted: true,
+            idempotent: true,
+            amount,
+            newBalance: Number(current.rows[0]?.balance || 0),
+            currency: "NGN",
+          });
+        }
+
+        const currentBalance = Number(walletResult.rows[0]?.balance || 0);
+        const newBalance = Number((currentBalance + amount).toFixed(2));
+        if (newBalance < 0) {
+          await client.query("ROLLBACK");
+          return res.status(409).json({
+            adjusted: false,
+            error: "Adjustment would make the wallet balance negative.",
+            currentBalance,
+          });
+        }
+
+        await client.query(
+          `INSERT INTO wallet_adjustments (
+             id, adjustment_ref, user_id, admin_user_id, amount, reason
+           ) VALUES ($1, $2, $3, $4, $5, $6)`,
+          [
+            "wa_" + Date.now() + "_" + Math.random().toString(36).slice(2, 10),
+            adjustmentRef,
+            userId,
+            req.authUserId,
+            amount,
+            reason,
+          ]
+        );
+
+        await client.query(
+          "UPDATE wallets SET balance = $1, updated_at = NOW() WHERE user_id = $2",
+          [newBalance, userId]
+        );
+        await client.query("COMMIT");
+
+        return res.json({
+          adjusted: true,
+          idempotent: false,
+          amount,
+          newBalance,
+          currency: "NGN",
+        });
+      } catch (error) {
+        await client.query("ROLLBACK").catch(() => {});
+        if (error.code === "23505") {
+          const existing = await pool.query(
+            "SELECT user_id, admin_user_id, amount, reason FROM wallet_adjustments WHERE adjustment_ref = $1",
+            [adjustmentRef]
+          );
+          const row = existing.rows[0];
+          if (
+            row &&
+            row.user_id === userId &&
+            row.admin_user_id === req.authUserId &&
+            Number(row.amount) === amount &&
+            row.reason === reason
+          ) {
+            const current = await pool.query(
+              "SELECT balance FROM wallets WHERE user_id = $1",
+              [userId]
+            );
+            return res.json({
+              adjusted: true,
+              idempotent: true,
+              amount,
+              newBalance: Number(current.rows[0]?.balance || 0),
+              currency: "NGN",
+            });
+          }
+          return res.status(409).json({
+            adjusted: false,
+            error: "This adjustment reference has already been used.",
+          });
+        }
+        throw error;
+      } finally {
+        client.release();
+      }
+    } catch (error) {
+      console.error("[wallet/admin/adjust] Error:", error.message || error);
+      return res.status(500).json({ adjusted: false, error: "Could not apply wallet adjustment." });
     }
   }
 );

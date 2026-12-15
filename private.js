@@ -144,6 +144,9 @@ router.use(async (req, res, next) => {
 // run before a device is registered. All other private operations are bound to
 // an active device owned by the authenticated Base44 account.
 router.use(async (req, res, next) => {
+  if (req.authUser && req.authUser.account_status === "inactive") {
+    return res.status(403).json({ error: "This account is inactive." });
+  }
   const routeKey = req.method + " " + req.path;
   if (routeKey === "GET /private/me" || routeKey === "POST /private/devices/register") {
     return next();
@@ -739,6 +742,7 @@ router.get("/private/signals/:callId", async (req, res) => {
 const iceCredentialLimits = new Map();
 
 router.get("/private/ice-servers", async (req, res) => {
+  if (!requireActiveAccount(req, res)) return;
   const now = Date.now();
   const key = String(req.authUserId || req.ip || "unknown");
   let bucket = iceCredentialLimits.get(key);

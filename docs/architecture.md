@@ -40,7 +40,7 @@ The browser stopwatch is not the financial source of truth. The client records z
 1. A user requests a voice token through the authenticated backend.
 2. The backend registers the user's permitted identities in `voice_identities`.
 3. The Twilio-signed webhook verifies that both client identities are active before connecting an internal call.
-4. Inbound PSTN-to-client calls are handled separately and require an active destination identity.
+4. Inbound PSTN-to-client calls are handled separately and require an active destination identity. The server records the recipient as the call-history owner so both participants can see internal call history from their own authenticated account.
 
 ### Private WebRTC calls
 

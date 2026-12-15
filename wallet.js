@@ -1,5 +1,6 @@
 const express = require("express");
 const { Pool } = require("pg");
+const crypto = require("crypto");
 
 const router = express.Router();
 
@@ -119,6 +120,29 @@ async function initSchema() {
 
     CREATE INDEX IF NOT EXISTS idx_voice_call_sessions_user_created
       ON voice_call_sessions(caller_user_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS call_billing_sessions (
+      id                    TEXT PRIMARY KEY,
+      user_id               TEXT NOT NULL,
+      destination_number    TEXT NOT NULL,
+      destination_network   TEXT NOT NULL,
+      rate_per_minute       NUMERIC(8,2) NOT NULL,
+      reserved_amount       NUMERIC(12,2) NOT NULL,
+      max_duration_seconds  INTEGER NOT NULL,
+      status                TEXT NOT NULL DEFAULT 'ready',
+      parent_call_sid       TEXT UNIQUE,
+      provider_call_id      TEXT UNIQUE,
+      duration_seconds      INTEGER,
+      billed_minutes        NUMERIC(8,2),
+      amount                NUMERIC(12,2),
+      created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      expires_at            TIMESTAMPTZ NOT NULL,
+      charged_at            TIMESTAMPTZ,
+      updated_at            TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_call_billing_sessions_user_status
+      ON call_billing_sessions(user_id, status, expires_at);
 
     CREATE TABLE IF NOT EXISTS migration_audit (
       user_id              TEXT PRIMARY KEY,
@@ -1011,48 +1035,73 @@ router.post(
         req.authUserId
       );
 
-      const result =
-        await pool.query(
-          `
-            SELECT balance
-            FROM wallets
-            WHERE user_id = $1
-          `,
-          [req.authUserId]
-        );
+      const ratePerMinute = Number(rate.rate_per_minute);
+      const result = await pool.query(
+        `SELECT w.balance,
+                COALESCE(SUM(s.reserved_amount), 0) AS reserved_amount
+         FROM wallets w
+         LEFT JOIN call_billing_sessions s
+           ON s.user_id = w.user_id
+          AND s.status IN ('ready', 'initiated', 'billing_review')
+          AND s.expires_at > NOW()
+         WHERE w.user_id = $1
+         GROUP BY w.balance`,
+        [req.authUserId]
+      );
 
-      const balance =
-        Number(
-          result.rows[0]
-            ?.balance || 0
-        );
+      const balance = Number(result.rows[0]?.balance || 0);
+      const reservedAmount = Number(result.rows[0]?.reserved_amount || 0);
+      const availableBalance = Math.max(0, balance - reservedAmount);
+      const availableBilledMinutes = Math.floor(availableBalance / ratePerMinute);
 
-      const ratePerMinute =
-        Number(
-          rate.rate_per_minute
-        );
-
-      if (
-        balance <
-        ratePerMinute
-      ) {
+      if (availableBilledMinutes < 1) {
         return res.json({
           canCall: false,
-          reason:
-            "Insufficient balance",
-          requiredBalance:
-            ratePerMinute,
+          reason: "Insufficient available balance. An active call may have reserved funds.",
+          requiredBalance: ratePerMinute,
+          availableBalance,
           network,
           ratePerMinute,
         });
       }
 
+      // Reserve the whole-minute capacity before Twilio starts dialing. The
+      // Dial time limit is one second below the billed-minute boundary so
+      // rounding cannot exceed the amount reserved for this call.
+      const maxDurationSeconds = Math.min(
+        14399,
+        Math.max(59, availableBilledMinutes * 60 - 1)
+      );
+      const reservedAmount = Number(
+        (Math.floor(maxDurationSeconds / 60) + 1) * ratePerMinute
+      );
+      const callSessionId = crypto.randomUUID();
+
+      await pool.query(
+        `INSERT INTO call_billing_sessions (
+           id, user_id, destination_number, destination_network,
+           rate_per_minute, reserved_amount, max_duration_seconds,
+           status, expires_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', NOW() + INTERVAL '15 minutes')`,
+        [
+          callSessionId,
+          req.authUserId,
+          normalizeNigerianNumber(destination_number),
+          network,
+          ratePerMinute,
+          reservedAmount,
+          maxDurationSeconds,
+        ]
+      );
+
       return res.json({
         canCall: true,
-        requiredBalance:
-          ratePerMinute,
+        requiredBalance: ratePerMinute,
+        availableBalance,
         network,
         ratePerMinute,
+        callSessionId,
+        maxDurationSeconds,
       });
     } catch (error) {
       console.error(

@@ -80,3 +80,9 @@ Private identity allocation uses a database-locked counter. Call creation locks 
 
 - `GET /health/live` — process liveness; no credentials or database access.
 - `GET /health/ready` — dependency readiness for the database and core Twilio/Base44 voice configuration, plus separate payment and private-calling check flags. It returns HTTP 503 when the database or core voice configuration is unavailable. It does not expose secrets.
+
+
+## Project documentation
+
+- [Architecture and security notes](docs/architecture.md)
+- [Verification and final-year project evidence plan](docs/verification-plan.md)

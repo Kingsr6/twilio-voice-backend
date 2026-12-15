@@ -7,6 +7,7 @@ const {
   calculateBilledMinutes,
   calculateCost,
 } = require("./billing-utils");
+const { validateFlutterwaveTransaction } = require("./payment-utils");
 
 const router = express.Router();
 
@@ -708,32 +709,16 @@ router.post(
         });
       }
 
-      if (transaction.tx_ref !== intent.tx_ref) {
+      const verification = validateFlutterwaveTransaction(transaction, intent, transaction_id);
+      if (!verification.ok) {
         await client.query("ROLLBACK");
         return res.status(400).json({
           credited: false,
-          error: "Transaction reference mismatch.",
+          error: verification.error,
         });
       }
-
-      const paidAmount = Number(transaction.amount);
-      const expectedAmount = Number(intent.amount);
-
-      if (!Number.isFinite(paidAmount) || paidAmount !== expectedAmount) {
-        await client.query("ROLLBACK");
-        return res.status(400).json({
-          credited: false,
-          error: "Payment amount mismatch.",
-        });
-      }
-
-      if (transaction.currency !== "NGN") {
-        await client.query("ROLLBACK");
-        return res.status(400).json({
-          credited: false,
-          error: "Payment currency must be NGN.",
-        });
-      }
+      const expectedAmount = verification.amount;
+      const verifiedTransactionId = verification.transactionId;
 
       // The intent row is locked, so only one concurrent request for the same
       // tx_ref can pass this status check at a time.
@@ -741,7 +726,6 @@ router.post(
         // A replay is idempotent only for the exact Flutterwave transaction
         // already recorded against this intent. A different successful
         // transaction must never be reported as this user's prior credit.
-        const verifiedTransactionId = String(transaction.id || transaction_id);
         if (!intent.flw_transaction_id || String(intent.flw_transaction_id) !== verifiedTransactionId) {
           await client.query("ROLLBACK");
           return res.status(409).json({
@@ -802,7 +786,7 @@ router.post(
             userId,
             expectedAmount,
             intent.tx_ref,
-            String(transaction.id || transaction_id),
+            verifiedTransactionId,
             transaction.flw_ref || flw_ref || null,
           ]
         );

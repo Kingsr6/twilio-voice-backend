@@ -3197,6 +3197,8 @@ router.post(
 // ============================================================
 
 router.ensureReady = () => schemaReady;
+router.authMiddleware = authMiddleware;
+router.dbPool = pool;
 router.bindCallBillingSession = bindCallBillingSession;
 router.bindLatestCallBillingSession = bindLatestCallBillingSession;
 router.chargeCallSessionFromTwilio = chargeCallSessionFromTwilio;

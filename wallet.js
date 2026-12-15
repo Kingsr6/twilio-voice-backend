@@ -879,18 +879,18 @@ router.post(
         );
       } catch (error) {
         if (error.code === "23505") {
-          // A duplicate Flutterwave transaction is successful only when the
-          // existing ledger row belongs to this same user and payment intent.
-          // Never turn a uniqueness collision into a false success response.
-          const existingCredit = await client.query(
+          // A uniqueness error aborts the current PostgreSQL transaction.
+          // Roll it back before checking whether this was a legitimate replay.
+          await client.query("ROLLBACK");
+          const existingCredit = await pool.query(
             `SELECT user_id, tx_ref, amount, status
              FROM funding_credits
-             WHERE flw_transaction_id = $1
-             FOR UPDATE`,
+             WHERE flw_transaction_id = $1`,
             [String(transaction.id || transaction_id)]
           );
-          await client.query("ROLLBACK");
 
+          // A duplicate Flutterwave transaction is successful only when the
+          // existing ledger row belongs to this same user and payment intent.
           const existing = existingCredit.rows[0];
           if (
             existing &&
@@ -940,15 +940,9 @@ router.post(
 
       if (markResult.rowCount !== 1) {
         await client.query("ROLLBACK");
-        const existingBalance = await pool.query(
-          "SELECT balance FROM wallets WHERE user_id = $1",
-          [userId]
-        );
-        return res.json({
-          credited: true,
-          idempotent: true,
-          amount: expectedAmount,
-          newBalance: Number(existingBalance.rows[0]?.balance || 0),
+        return res.status(409).json({
+          credited: false,
+          error: "Payment intent state changed before the credit could be committed.",
         });
       }
 

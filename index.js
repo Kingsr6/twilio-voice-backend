@@ -386,41 +386,56 @@ app.post("/voice", async (req, res) => {
         ? from.slice("client:".length).trim()
         : "";
 
-      if (
-        !clientId ||
-        !/^[A-Za-z0-9_.:@+-]{1,128}$/.test(clientId) ||
-        !callerIdentity ||
-        !/^[A-Za-z0-9_.:@+-]{1,128}$/.test(callerIdentity) ||
-        callerIdentity === clientId
-      ) {
-        twiml.say("Invalid internal call identity.");
+      if (!clientId || !/^[A-Za-z0-9_.:@+-]{1,128}$/.test(clientId)) {
+        twiml.say("Invalid client destination.");
         twiml.hangup();
-      } else {
-        // A valid Twilio signature proves the webhook came from Twilio, not
-        // that this caller may reach an arbitrary client identity. Require
-        // both identities to be present and active in the server-owned
-        // directory populated by authenticated /token requests.
-        if (!(await voiceIdentitySchemaReady)) {
-          return res.status(503).type("text/plain").send("Internal calling authorization is temporarily unavailable.");
-        }
-        const authorized = await identityPool.query(
-          `SELECT identity
-           FROM voice_identities
-           WHERE identity = ANY($1::text[])
-             AND status = 'active'`,
-          [[callerIdentity, clientId]]
-        );
-
-        if (authorized.rows.length !== 2) {
-          twiml.say("This internal call is not authorized or the user is unavailable.");
+      } else if (!(await voiceIdentitySchemaReady)) {
+        return res.status(503).type("text/plain").send("Internal calling authorization is temporarily unavailable.");
+      } else if (from.startsWith("client:")) {
+        // Client-to-client calls require both identities to be active in the
+        // server-owned directory populated by authenticated /token requests.
+        if (
+          !callerIdentity ||
+          !/^[A-Za-z0-9_.:@+-]{1,128}$/.test(callerIdentity) ||
+          callerIdentity === clientId
+        ) {
+          twiml.say("Invalid internal call identity.");
           twiml.hangup();
         } else {
-          await createVoiceCallSession({
-            callSid: req.body.CallSid,
-            callerIdentity,
-            destination: `client:${clientId}`,
-            callType: "internal",
-          });
+          const authorized = await identityPool.query(
+            `SELECT identity
+             FROM voice_identities
+             WHERE identity = ANY($1::text[])
+               AND status = 'active'`,
+            [[callerIdentity, clientId]]
+          );
+
+          if (authorized.rows.length !== 2) {
+            twiml.say("This internal call is not authorized or the user is unavailable.");
+            twiml.hangup();
+          } else {
+            await createVoiceCallSession({
+              callSid: req.body.CallSid,
+              callerIdentity,
+              destination: `client:${clientId}`,
+              callType: "internal",
+            });
+            const dial = twiml.dial(dialOptions);
+            dial.client(clientId);
+          }
+        }
+      } else {
+        // Preserve inbound PSTN-to-client calling: authorize the destination
+        // client while accepting the originating telephone caller.
+        const recipient = await identityPool.query(
+          `SELECT identity FROM voice_identities
+           WHERE identity = $1 AND status = 'active'`,
+          [clientId]
+        );
+        if (recipient.rows.length !== 1) {
+          twiml.say("The requested user is unavailable.");
+          twiml.hangup();
+        } else {
           const dial = twiml.dial(dialOptions);
           dial.client(clientId);
         }

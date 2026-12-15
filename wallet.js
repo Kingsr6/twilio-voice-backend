@@ -3027,7 +3027,10 @@ router.post(
 );
 
 // ============================================================
-// EXPORT ROUTER
+// EXPORT ROUTER + SERVER-TO-SERVER VOICE HELPERS
 // ============================================================
+
+router.bindCallBillingSession = bindCallBillingSession;
+router.chargeCallSessionFromTwilio = chargeCallSessionFromTwilio;
 
 module.exports = router;

@@ -17,7 +17,9 @@ This document is a test plan, not a record of tests already executed. Run the li
 |---|---|---|
 | Duplicate call charge | Submit the same CallLog ID twice | One ledger charge; second response is idempotent |
 | Duplicate provider CallSid | Submit a second CallLog with an already charged child CallSid | No second deduction |
-| Browser closes during call | Start a staged PSTN call, close the client after connection | Twilio Dial callback still records and bills the completed call |
+| Browser closes during call | Start a staged PSTN call, close the client after connection | Twilio Dial callback still records and bills the completed call; the authenticated call-history endpoint shows the verified duration and charge after sign-in again |
+| Browser estimate tampering | Change the browser stopwatch or CallLog cost before history refresh | Neon/Twilio call-history values override the browser values |
+| User call-history authorization | Request another user's call-history data by changing client parameters | Backend returns only the authenticated user's own sessions |
 | Invalid Twilio callback | Send a callback without a valid Twilio signature | Request rejected; no wallet mutation |
 | Callback duration tampering | Alter a test callback duration while keeping no valid Twilio signature | Request rejected |
 | Insufficient pre-call balance | Request a call when available balance is below one billed minute | Call is refused; no reservation created |

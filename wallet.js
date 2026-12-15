@@ -13,6 +13,8 @@ const BASE44_APP_ID = process.env.BASE44_APP_ID;
 const FLW_SECRET_KEY = process.env.FLW_SECRET_KEY;
 const TWILIO_ACCOUNT_SID = String(process.env.TWILIO_ACCOUNT_SID || "").trim();
 const TWILIO_AUTH_TOKEN = String(process.env.TWILIO_AUTH_TOKEN || "").trim();
+const TWILIO_API_KEY = String(process.env.TWILIO_API_KEY || "").trim();
+const TWILIO_API_SECRET = String(process.env.TWILIO_API_SECRET || "").trim();
 
 if (!DATABASE_URL) {
   console.error("[wallet] DATABASE_URL is missing.");
@@ -555,6 +557,40 @@ async function ensureWallet(
     [userId]
   );
 }
+
+// ============================================================
+// GET /private/ice-servers
+// Short-lived Twilio Network Traversal Service credentials for WebRTC TURN.
+// ============================================================
+
+router.get(
+  "/private/ice-servers",
+  createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 15,
+    key: (req) => req.authUserId || req.ip,
+    message: "Too many ICE credential requests.",
+  }),
+  async (req, res) => {
+    if (!TWILIO_ACCOUNT_SID || !TWILIO_API_KEY || !TWILIO_API_SECRET) {
+      return res.status(503).json({ error: "Private-call relay credentials are not configured." });
+    }
+    try {
+      const twilio = require("twilio");
+      const client = twilio(TWILIO_API_KEY, TWILIO_API_SECRET, {
+        accountSid: TWILIO_ACCOUNT_SID,
+      });
+      const token = await client.tokens.create({ ttl: 3600 });
+      return res.json({
+        iceServers: token.iceServers,
+        ttl: Number(token.ttl || 3600),
+      });
+    } catch (error) {
+      console.error("[private/ice-servers] Error:", error.message || error);
+      return res.status(502).json({ error: "Could not obtain private-call relay credentials." });
+    }
+  }
+);
 
 // ============================================================
 // GET /wallet/balance

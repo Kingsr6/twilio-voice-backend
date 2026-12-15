@@ -553,7 +553,7 @@ app.get("/health/ready", async (req, res) => {
       TWILIO_AUTH_TOKEN &&
       BASE44_APP_ID
     ),
-    payments: Boolean(FLW_SECRET_KEY),
+    payments: Boolean(envValue("FLW_SECRET_KEY")),
     privateCalling: false,
   };
   try {

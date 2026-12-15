@@ -26,3 +26,5 @@ jobs:
           node-version: 20
       - name: Check JavaScript syntax
         run: npm run check
+      - name: Run billing unit tests
+        run: npm test

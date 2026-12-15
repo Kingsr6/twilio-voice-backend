@@ -696,4 +696,6 @@ router.get("/private/signals/:callId", async (req, res) => {
   }
 });
 
+router.ensureReady = () => privateSchemaReady;
+
 module.exports = router;

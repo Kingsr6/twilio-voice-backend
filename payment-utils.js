@@ -5,7 +5,7 @@ function validateFlutterwaveTransaction(transaction, intent, requestedTransactio
   }
 
   const verifiedTransactionId = String(transaction.id || "");
-  if (!/^\d+$/.test(verifiedTransactionId) || verifiedTransactionId !== String(requestedTransactionId || "")) {
+  if (!/^[1-9]\d*$/.test(verifiedTransactionId) || verifiedTransactionId !== String(requestedTransactionId || "")) {
     return { ok: false, error: "Flutterwave transaction ID mismatch." };
   }
 

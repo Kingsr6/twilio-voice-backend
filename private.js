@@ -1,5 +1,4 @@
 const express = require("express");
-const crypto = require("crypto");
 const wallet = require("./wallet");
 
 const router = express.Router();
@@ -42,6 +41,7 @@ async function initPrivateSchema() {
   );
   await pool.query("CREATE INDEX IF NOT EXISTS idx_private_calls_caller_created ON private_call_sessions(caller_user_id,created_at DESC)");
   await pool.query("CREATE INDEX IF NOT EXISTS idx_private_calls_receiver_created ON private_call_sessions(receiver_user_id,created_at DESC)");
+  await pool.query("CREATE INDEX IF NOT EXISTS idx_private_calls_status_created ON private_call_sessions(status,created_at)");
   await pool.query("ALTER TABLE private_call_sessions ADD COLUMN IF NOT EXISTS duration_seconds INTEGER");
   await pool.query(
     "CREATE TABLE IF NOT EXISTS private_call_signals (" +
@@ -130,8 +130,8 @@ function cleanDisplayName(value) {
 function normalizeGcId(value) {
   const raw = String(value || "").trim().toUpperCase();
   if (/^GC-\d{8}$/.test(raw)) return raw;
-  const digits = raw.replace(/\D/g, "").slice(0, 8);
-  return digits ? "GC-" + digits : "";
+  const digits = raw.replace(/\D/g, "");
+  return digits.length === 8 ? "GC-" + digits : "";
 }
 
 async function getOrCreatePrivateIdentity(userId, displayName) {
@@ -564,6 +564,7 @@ router.post("/private/signals", async (req, res) => {
     return res.status(400).json({ error: "Signal payload must be a JSON object under 16 KB." });
   }
 
+  await expireStaleCalls().catch(() => {});
   const client = await pool.connect();
   try {
     await client.query("BEGIN");

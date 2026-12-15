@@ -574,6 +574,65 @@ app.get("/health/ready", async (req, res) => {
   });
 });
 
+app.get("/wallet/call-history", walletRouter.authMiddleware, async (req, res) => {
+  try {
+    await voiceIdentitySchemaReady;
+    await walletRouter.ensureReady();
+    const parsedLimit = Number.parseInt(req.query.limit, 10);
+    const limit = Number.isInteger(parsedLimit) ? Math.min(200, Math.max(1, parsedLimit)) : 100;
+    const result = await walletRouter.dbPool.query(
+      `SELECT s.call_sid, s.caller_identity, s.destination, s.call_type,
+              s.status, s.dial_status, s.dial_call_sid, s.duration_seconds,
+              s.created_at, s.ended_at,
+              c.amount AS charged_amount, c.billed_minutes,
+              c.rate_per_minute, c.destination_network,
+              b.status AS billing_session_status,
+              CASE
+                WHEN c.id IS NOT NULL AND c.status = 'successful' THEN 'charged'
+                WHEN b.status = 'billing_review' THEN 'review_required'
+                WHEN b.status = 'not_billable' THEN 'not_billable'
+                WHEN s.call_type = 'external' AND s.dial_status = 'completed' THEN 'not_charged'
+                ELSE 'not_billable'
+              END AS billing_status
+       FROM voice_call_sessions s
+       LEFT JOIN call_charges c ON c.provider_call_id = s.dial_call_sid
+       LEFT JOIN call_billing_sessions b
+         ON b.parent_call_sid = s.call_sid AND b.user_id = s.caller_user_id
+       WHERE s.caller_user_id = $1
+       ORDER BY s.created_at DESC
+       LIMIT $2`,
+      [req.authUserId, limit]
+    );
+
+    return res.json({
+      currency: "NGN",
+      calls: result.rows.map((row) => ({
+        id: row.call_sid,
+        callSid: row.call_sid,
+        providerCallId: row.dial_call_sid,
+        callerIdentity: row.caller_identity,
+        destinationNumber: row.destination,
+        callType: row.call_type,
+        direction: "outgoing",
+        status: row.dial_status || row.status,
+        dialStatus: row.dial_status,
+        durationSeconds: row.duration_seconds === null ? null : Number(row.duration_seconds),
+        chargedAmount: row.charged_amount === null ? null : Number(row.charged_amount),
+        billedMinutes: row.billed_minutes === null ? null : Number(row.billed_minutes),
+        ratePerMinute: row.rate_per_minute === null ? null : Number(row.rate_per_minute),
+        destinationNetwork: row.destination_network || null,
+        billingStatus: row.billing_status,
+        billingSessionStatus: row.billing_session_status || null,
+        createdAt: row.created_at,
+        endedAt: row.ended_at,
+      })),
+    });
+  } catch (error) {
+    console.error("[wallet/call-history] Error:", error.message || error);
+    return res.status(500).json({ error: "Could not load authoritative call history." });
+  }
+});
+
 app.use(walletRouter);
 app.use(privateRouter);
 

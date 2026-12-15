@@ -66,6 +66,7 @@ For native Android/iOS clients, send the Base44 session token as `Authorization:
 - `GET /private/me` — allocate or retrieve the authenticated user's private GlobalCall ID.
 - `GET /private/directory/:gcId` — exact GlobalCall ID lookup; returns only public display details.
 - `POST /private/devices/register` — register the authenticated user's web, Android, or iOS device.
+- `GET /private/devices` — list the authenticated user's registered devices and their status; the current device is identified in the response.
 - `POST /private/devices/:deviceId/revoke` — permanently revoke one of the authenticated user's devices; a revoked device ID cannot be registered again.
 - `POST /private/calls` — create a call using `{ "callee_gc_id": "GC-12345678" }`; the server resolves both participants.
 - `GET /private/calls` — list the authenticated user's calls; use `?incoming=1` for ringing inbound calls.

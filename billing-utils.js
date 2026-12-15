@@ -55,9 +55,37 @@ function calculateCost(billedMinutes, ratePerMinute) {
   return Number((minutes * rate).toFixed(2));
 }
 
+/**
+ * Reserve only complete billed minutes that fit inside the available balance.
+ * A one-second safety margin keeps Twilio's timeLimit below the next minute.
+ */
+function calculateCallReservation(availableBalance, ratePerMinute) {
+  const balance = Number(availableBalance);
+  const rate = Number(ratePerMinute);
+  if (!Number.isFinite(balance) || balance < 0 || !Number.isFinite(rate) || rate <= 0) {
+    return null;
+  }
+
+  const availableBilledMinutes = Math.floor(balance / rate);
+  if (availableBilledMinutes < 1) return null;
+
+  const maxDurationSeconds = Math.min(
+    14399,
+    Math.max(59, availableBilledMinutes * 60 - 1)
+  );
+  const reservedAmount = calculateCost(
+    Math.floor(maxDurationSeconds / BILLING_INCREMENT_SECONDS) + 1,
+    rate
+  );
+  if (reservedAmount > balance) return null;
+
+  return { availableBilledMinutes, maxDurationSeconds, reservedAmount };
+}
+
 module.exports = {
   normalizeNigerianNumber,
   detectNetwork,
   calculateBilledMinutes,
   calculateCost,
+  calculateCallReservation,
 };

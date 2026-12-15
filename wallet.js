@@ -1,6 +1,12 @@
 const express = require("express");
 const { Pool } = require("pg");
 const crypto = require("crypto");
+const {
+  normalizeNigerianNumber,
+  detectNetwork,
+  calculateBilledMinutes,
+  calculateCost,
+} = require("./billing-utils");
 
 const router = express.Router();
 
@@ -375,84 +381,6 @@ router.get(
 // NIGERIAN NETWORK DETECTION
 // ============================================================
 
-const NETWORK_PREFIXES = {
-  MTN: [
-    "0703",
-    "0706",
-    "0803",
-    "0806",
-    "0810",
-    "0813",
-    "0814",
-    "0816",
-    "0903",
-    "0906",
-    "0913",
-    "0916",
-  ],
-
-  Airtel: [
-    "0701",
-    "0708",
-    "0802",
-    "0808",
-    "0812",
-    "0901",
-    "0902",
-    "0904",
-    "0907",
-    "0912",
-  ],
-
-  Glo: [
-    "0705",
-    "0805",
-    "0807",
-    "0811",
-    "0815",
-    "0905",
-    "0915",
-  ],
-
-  "9mobile": [
-    "0809",
-    "0817",
-    "0818",
-    "0908",
-    "0909",
-  ],
-};
-
-function detectNetwork(phoneNumber) {
-  if (!phoneNumber) {
-    return "Other";
-  }
-
-  let number = String(phoneNumber)
-    .trim();
-
-  // Convert +2348012345678 → 08012345678
-  number = number
-    .replace(/^\+234/, "0")
-    .replace(/^234/, "0");
-
-  const prefix =
-    number.substring(0, 4);
-
-  for (const [
-    network,
-    prefixes,
-  ] of Object.entries(
-    NETWORK_PREFIXES
-  )) {
-    if (prefixes.includes(prefix)) {
-      return network;
-    }
-  }
-
-  return "Other";
-}
-
 // ============================================================
 // RATE LOOKUP
 // Base44 CallRate is authoritative.
@@ -504,47 +432,6 @@ async function getRateForNetwork(
         rate.network === network &&
         rate.active === true
     ) || null
-  );
-}
-
-// ============================================================
-// BILLING CALCULATIONS
-// ============================================================
-
-const BILLING_INCREMENT_SECONDS = 60;
-
-function calculateBilledMinutes(
-  durationSeconds
-) {
-  const seconds =
-    Number(durationSeconds);
-
-  if (
-    !Number.isFinite(seconds) ||
-    seconds <= 0
-  ) {
-    return 0;
-  }
-
-  return (
-    Math.ceil(
-      seconds /
-        BILLING_INCREMENT_SECONDS
-    ) *
-    (BILLING_INCREMENT_SECONDS /
-      60)
-  );
-}
-
-function calculateCost(
-  billedMinutes,
-  ratePerMinute
-) {
-  return Number(
-    (
-      billedMinutes *
-      Number(ratePerMinute)
-    ).toFixed(2)
   );
 }
 
@@ -1179,14 +1066,6 @@ router.post(
 // The backend verifies ownership, retrieves the Twilio parent + dial leg,
 // and prices the completed PSTN leg using Twilio's duration.
 // ============================================================
-
-function normalizeNigerianNumber(value) {
-  let number = String(value || "").trim().replace(/[\s().-]/g, "");
-  if (number.startsWith("00")) number = "+" + number.slice(2);
-  if (number.startsWith("234")) number = "+" + number;
-  if (/^0\d{10}$/.test(number)) number = "+234" + number.slice(1);
-  return /^\+234\d{10}$/.test(number) ? number : null;
-}
 
 function getTwilioClient() {
   if (!TWILIO_ACCOUNT_SID || !TWILIO_AUTH_TOKEN) {

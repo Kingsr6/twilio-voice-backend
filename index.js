@@ -630,6 +630,7 @@ app.get("/health/ready", async (req, res) => {
       TWILIO_AUTH_TOKEN &&
       BASE44_APP_ID
     ),
+    voiceIdentityDirectory: false,
     payments: Boolean(envValue("FLW_SECRET_KEY")),
     privateCalling: false,
   };
@@ -637,13 +638,14 @@ app.get("/health/ready", async (req, res) => {
     await identityPool.query("SELECT 1");
     await walletRouter.ensureReady();
     const privateReady = await privateRouter.ensureReady();
+    checks.voiceIdentityDirectory = Boolean(await voiceIdentitySchemaReady);
     checks.database = true;
     checks.privateCalling = Boolean(privateReady);
   } catch (error) {
     console.error("[health/ready] Dependency check failed:", error.message || error);
   }
 
-  const ready = checks.database && checks.voice && checks.privateCalling;
+  const ready = checks.database && checks.voice && checks.voiceIdentityDirectory && checks.privateCalling;
   return res.status(ready ? 200 : 503).json({
     status: ready ? "ready" : "not_ready",
     checks,

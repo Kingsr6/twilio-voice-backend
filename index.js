@@ -630,7 +630,14 @@ app.get("/health/ready", async (req, res) => {
   });
 });
 
-app.get("/wallet/call-history", walletRouter.authMiddleware, async (req, res) => {
+const callHistoryRateLimit = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 60,
+  key: (req) => req.authUserId || req.ip,
+  message: "Too many call-history requests. Please try again shortly.",
+});
+
+app.get("/wallet/call-history", walletRouter.authMiddleware, callHistoryRateLimit, async (req, res) => {
   try {
     await voiceIdentitySchemaReady;
     await walletRouter.ensureReady();

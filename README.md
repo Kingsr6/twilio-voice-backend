@@ -37,6 +37,9 @@ All wallet endpoints require Base44 bearer authentication.
 - `POST /wallet/charge` — body: `{ "call_log_id": "...", "provider_call_id": "CA..." }`
 - `GET /wallet/transactions`
 - `GET /wallet/admin/revenue` — admin-only, reads successful records from `call_charges`
+- `GET /wallet/admin/reconciliation` — admin-only, reconciles balances against migration opening balances, funding credits, call charges, and admin adjustments; pending payment intents are shown separately.
+- `POST /wallet/admin/adjust` — admin-only, atomic and idempotent wallet adjustment with a required reason and adjustment reference.
+- `GET /wallet/admin/adjustments` — admin-only adjustment audit history.
 
 ## Voice endpoints
 

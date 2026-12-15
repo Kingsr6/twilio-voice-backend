@@ -575,6 +575,8 @@ router.post("/private/admin/identity-status", async (req, res) => {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+      // Share the same per-user advisory lock as Twilio call-session creation.
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [userId]);
       const identity = await client.query(
         "UPDATE private_identities SET status=$1,updated_at=NOW() WHERE user_id=$2 RETURNING gc_id",
         [status, userId]

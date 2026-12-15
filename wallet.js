@@ -1576,6 +1576,7 @@ router.get(
              UNION SELECT user_id FROM migration_audit
              UNION SELECT user_id FROM funding_credits
              UNION SELECT user_id FROM call_charges
+             UNION SELECT user_id FROM wallet_adjustments
            ),
            credits AS (
              SELECT user_id, SUM(amount) AS amount
@@ -1587,12 +1588,18 @@ router.get(
              FROM call_charges WHERE status = 'successful'
              GROUP BY user_id
            ),
+           adjustments AS (
+             SELECT user_id, SUM(amount) AS amount
+             FROM wallet_adjustments
+             GROUP BY user_id
+           ),
            balances AS (
              SELECT ids.user_id,
                     COALESCE(w.balance, 0) AS actual_balance,
                     COALESCE(m.migrated_pg_balance, 0)
                       + COALESCE(c.amount, 0)
-                      - COALESCE(ch.amount, 0) AS expected_balance,
+                      - COALESCE(ch.amount, 0)
+                      + COALESCE(a.amount, 0) AS expected_balance,
                     (w.user_id IS NULL) AS missing_wallet
              FROM user_ids ids
              LEFT JOIN wallets w ON w.user_id = ids.user_id
@@ -1600,6 +1607,7 @@ router.get(
                ON m.user_id = ids.user_id AND m.status = 'migrated'
              LEFT JOIN credits c ON c.user_id = ids.user_id
              LEFT JOIN charges ch ON ch.user_id = ids.user_id
+             LEFT JOIN adjustments a ON a.user_id = ids.user_id
            )
            SELECT COUNT(*)::integer AS accounts_checked,
                   COUNT(*) FILTER (
@@ -1618,6 +1626,7 @@ router.get(
              UNION SELECT user_id FROM migration_audit
              UNION SELECT user_id FROM funding_credits
              UNION SELECT user_id FROM call_charges
+             UNION SELECT user_id FROM wallet_adjustments
            ),
            credits AS (
              SELECT user_id, SUM(amount) AS amount
@@ -1633,7 +1642,8 @@ router.get(
                   COALESCE(w.balance, 0)::numeric(14,2) AS actual_balance,
                   (COALESCE(m.migrated_pg_balance, 0)
                     + COALESCE(c.amount, 0)
-                    - COALESCE(ch.amount, 0))::numeric(14,2) AS expected_balance,
+                    - COALESCE(ch.amount, 0)
+                    + COALESCE(a.amount, 0))::numeric(14,2) AS expected_balance,
                   (w.user_id IS NULL) AS missing_wallet
            FROM user_ids ids
            LEFT JOIN wallets w ON w.user_id = ids.user_id
@@ -1641,18 +1651,22 @@ router.get(
              ON m.user_id = ids.user_id AND m.status = 'migrated'
            LEFT JOIN credits c ON c.user_id = ids.user_id
            LEFT JOIN charges ch ON ch.user_id = ids.user_id
+           LEFT JOIN adjustments a ON a.user_id = ids.user_id
            WHERE ABS(COALESCE(w.balance, 0) -
              (COALESCE(m.migrated_pg_balance, 0)
               + COALESCE(c.amount, 0)
-              - COALESCE(ch.amount, 0))) > 0.01
+              - COALESCE(ch.amount, 0)
+              + COALESCE(a.amount, 0))) > 0.01
               OR (w.user_id IS NULL AND
                 (COALESCE(m.migrated_pg_balance, 0)
                  + COALESCE(c.amount, 0)
-                 - COALESCE(ch.amount, 0)) > 0.01)
+                 - COALESCE(ch.amount, 0)
+                 + COALESCE(a.amount, 0)) > 0.01)
            ORDER BY ABS(COALESCE(w.balance, 0) -
              (COALESCE(m.migrated_pg_balance, 0)
               + COALESCE(c.amount, 0)
-              - COALESCE(ch.amount, 0))) DESC
+              - COALESCE(ch.amount, 0)
+              + COALESCE(a.amount, 0))) DESC
            LIMIT 100`
         ),
         pool.query(
@@ -1683,7 +1697,7 @@ router.get(
           expectedBalance: Number(row.expected_balance || 0),
           missingWallet: row.missing_wallet === true,
         })),
-        source: "neon_wallets_funding_credits_call_charges_migration_audit",
+        source: "neon_wallets_funding_credits_call_charges_wallet_adjustments_migration_audit",
       });
     } catch (error) {
       console.error("[wallet/admin/reconciliation] Error:", error.message || error);
@@ -1865,6 +1879,50 @@ router.post(
     } catch (error) {
       console.error("[wallet/admin/adjust] Error:", error.message || error);
       return res.status(500).json({ adjusted: false, error: "Could not apply wallet adjustment." });
+    }
+  }
+);
+
+// ============================================================
+// GET /wallet/admin/adjustments
+// Returns the immutable adjustment audit trail for finance administrators.
+// ============================================================
+
+router.get(
+  "/wallet/admin/adjustments",
+  async (req, res) => {
+    if (req.authUser?.role !== "admin") {
+      return res.status(403).json({ error: "Admin access required." });
+    }
+    const parsedLimit = Number.parseInt(req.query.limit, 10);
+    const limit = Number.isInteger(parsedLimit)
+      ? Math.min(100, Math.max(1, parsedLimit))
+      : 50;
+    try {
+      const result = await pool.query(
+        `SELECT id, adjustment_ref, user_id, admin_user_id,
+                amount, reason, currency, created_at
+         FROM wallet_adjustments
+         ORDER BY created_at DESC
+         LIMIT $1`,
+        [limit]
+      );
+      return res.json({
+        adjustments: result.rows.map((row) => ({
+          id: row.id,
+          adjustmentRef: row.adjustment_ref,
+          userId: row.user_id,
+          adminUserId: row.admin_user_id,
+          amount: Number(row.amount),
+          reason: row.reason,
+          currency: row.currency,
+          createdAt: row.created_at,
+        })),
+        currency: "NGN",
+      });
+    } catch (error) {
+      console.error("[wallet/admin/adjustments] Error:", error.message || error);
+      return res.status(500).json({ error: "Could not load wallet adjustments." });
     }
   }
 );

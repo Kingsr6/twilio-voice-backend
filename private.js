@@ -41,8 +41,13 @@ async function initPrivateSchema() {
     "device_id UUID PRIMARY KEY DEFAULT gen_random_uuid(), " +
     "user_id TEXT NOT NULL REFERENCES private_identities(user_id) ON DELETE CASCADE, " +
     "device_type TEXT NOT NULL DEFAULT 'web', device_name TEXT, " +
-    "status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','inactive')), " +
+    "status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','inactive','revoked')), " +
     "last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"
+  );
+  await pool.query("ALTER TABLE private_devices DROP CONSTRAINT IF EXISTS private_devices_status_check");
+  await pool.query(
+    "ALTER TABLE private_devices ADD CONSTRAINT private_devices_status_check " +
+    "CHECK (status IN ('active','inactive','revoked'))"
   );
   await pool.query("CREATE INDEX IF NOT EXISTS idx_private_devices_user_status ON private_devices(user_id,status)");
   await pool.query(
@@ -355,7 +360,7 @@ router.post("/private/devices/:deviceId/revoke", async (req, res) => {
   if (!requireActiveAccount(req, res)) return;
   try {
     const result = await pool.query(
-      "UPDATE private_devices SET status='inactive',last_seen_at=NOW() " +
+      "UPDATE private_devices SET status='revoked',last_seen_at=NOW() " +
       "WHERE device_id=$1 AND user_id=$2 RETURNING device_id",
       [req.params.deviceId, req.authUserId]
     );

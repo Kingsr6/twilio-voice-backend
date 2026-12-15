@@ -1170,6 +1170,25 @@ router.post(
         user: req.authUser,
         destinationNumber,
       });
+      // A Twilio PSTN child leg may only be charged once, even if duplicate CallLogs are created.
+      const existingProviderCharge = await pool.query(
+        'SELECT * FROM call_charges WHERE provider_call_id = $1',
+        [verifiedCall.providerCallId]
+      );
+      if (existingProviderCharge.rows.length > 0) {
+        const charge = existingProviderCharge.rows[0];
+        if (charge.user_id !== userId) {
+          return res.status(403).json({ charged: false, error: 'Twilio call charge does not belong to this account.' });
+        }
+        return res.json({
+          charged: true, idempotent: true, cost: Number(charge.amount),
+          billedMinutes: Number(charge.billed_minutes),
+          ratePerMinute: Number(charge.rate_per_minute),
+          network: charge.destination_network,
+          durationSeconds: Number(charge.duration_seconds),
+        });
+      }
+
       const duration = verifiedCall.durationSeconds;
 
       const network = detectNetwork(destinationNumber);
@@ -1254,10 +1273,8 @@ router.post(
 
         if (error.code === "23505") {
           const existingAfterRace = await pool.query(
-            `SELECT *
-             FROM call_charges
-             WHERE call_log_id = $1`,
-            [String(call_log_id)]
+            'SELECT * FROM call_charges WHERE call_log_id = $1 OR provider_call_id = $2 ORDER BY CASE WHEN call_log_id = $1 THEN 0 ELSE 1 END LIMIT 1',
+            [String(call_log_id), verifiedCall.providerCallId]
           );
 
           if (existingAfterRace.rows.length > 0) {

@@ -108,6 +108,7 @@ async function initSchema() {
     CREATE TABLE IF NOT EXISTS voice_call_sessions (
       call_sid TEXT PRIMARY KEY,
       caller_user_id TEXT NOT NULL,
+      receiver_user_id TEXT,
       caller_identity TEXT NOT NULL,
       destination TEXT NOT NULL,
       call_type TEXT NOT NULL CHECK (call_type IN ('internal', 'external')),
@@ -123,9 +124,13 @@ async function initSchema() {
 
     ALTER TABLE voice_call_sessions
       ADD COLUMN IF NOT EXISTS direction TEXT NOT NULL DEFAULT 'outgoing';
+    ALTER TABLE voice_call_sessions
+      ADD COLUMN IF NOT EXISTS receiver_user_id TEXT;
 
     CREATE INDEX IF NOT EXISTS idx_voice_call_sessions_user_created
       ON voice_call_sessions(caller_user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_voice_call_sessions_receiver_created
+      ON voice_call_sessions(receiver_user_id, created_at DESC);
 
     CREATE TABLE IF NOT EXISTS call_billing_sessions (
       id                    TEXT PRIMARY KEY,

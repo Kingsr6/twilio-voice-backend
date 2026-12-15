@@ -46,7 +46,7 @@ All wallet endpoints require Base44 bearer authentication.
 ## Voice endpoints
 
 - `GET /token` — requires a Base44 bearer token; issues a Twilio Voice token only for an identity belonging to that authenticated user.
-- `POST /voice` — Twilio-signed webhook. PSTN destinations are restricted to Nigerian numbers and require the authenticated pre-call `CallSessionId` custom parameter. The server binds the session to the parent CallSid and applies the reserved time limit. Internal `client:` destinations are authorized against the server-owned active identity directory.
+- `POST /voice` — Twilio-signed webhook. PSTN destinations are restricted to Nigerian numbers. The server binds the authenticated pre-call reservation using the `CallSessionId` custom parameter, or matches the latest valid pre-call reservation for legacy clients, then applies its reserved time limit. Internal `client:` destinations are authorized against the server-owned active identity directory.
 - `POST /voice/dial-status` — Twilio-signed `<Dial action>` callback that records call completion data and automatically bills completed external calls only after re-verifying the child leg through Twilio REST.
 
 ## Validation

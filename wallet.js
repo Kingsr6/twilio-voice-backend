@@ -1040,63 +1040,77 @@ router.post(
       );
 
       const ratePerMinute = Number(Number(rate.rate_per_minute).toFixed(2));
-      const result = await pool.query(
-        `SELECT w.balance,
-                COALESCE(SUM(s.reserved_amount), 0) AS reserved_amount
-         FROM wallets w
-         LEFT JOIN call_billing_sessions s
-           ON s.user_id = w.user_id
-          AND s.status IN ('ready', 'initiated', 'billing_review')
-          AND s.expires_at > NOW()
-         WHERE w.user_id = $1
-         GROUP BY w.balance`,
-        [req.authUserId]
-      );
+      const ratePerMinute = Number(Number(rate.rate_per_minute).toFixed(2));
+      const client = await pool.connect();
+      let callSessionId;
+      let availableBalance;
+      let maxDurationSeconds;
+      try {
+        await client.query("BEGIN");
+        const walletResult = await client.query(
+          "SELECT balance FROM wallets WHERE user_id = $1 FOR UPDATE",
+          [req.authUserId]
+        );
+        const reservationResult = await client.query(
+          `SELECT COALESCE(SUM(reserved_amount), 0) AS reserved_amount
+           FROM call_billing_sessions
+           WHERE user_id = $1
+             AND status IN ('ready', 'initiated', 'billing_review')
+             AND expires_at > NOW()`,
+          [req.authUserId]
+        );
 
-      const balance = Number(result.rows[0]?.balance || 0);
-      const reservedAmount = Number(result.rows[0]?.reserved_amount || 0);
-      const availableBalance = Math.max(0, balance - reservedAmount);
-      const availableBilledMinutes = Math.floor(availableBalance / ratePerMinute);
+        const balance = Number(walletResult.rows[0]?.balance || 0);
+        const reservedAmount = Number(reservationResult.rows[0]?.reserved_amount || 0);
+        availableBalance = Math.max(0, balance - reservedAmount);
+        const availableBilledMinutes = Math.floor(availableBalance / ratePerMinute);
 
-      if (availableBilledMinutes < 1) {
-        return res.json({
-          canCall: false,
-          reason: "Insufficient available balance. An active call may have reserved funds.",
-          requiredBalance: ratePerMinute,
-          availableBalance,
-          network,
-          ratePerMinute,
-        });
+        if (availableBilledMinutes < 1) {
+          await client.query("ROLLBACK");
+          return res.json({
+            canCall: false,
+            reason: "Insufficient available balance. An active call may have reserved funds.",
+            requiredBalance: ratePerMinute,
+            availableBalance,
+            network,
+            ratePerMinute,
+          });
+        }
+
+        // Reserve whole-minute capacity under a wallet row lock so concurrent
+        // pre-call requests cannot reserve the same funds twice.
+        maxDurationSeconds = Math.min(
+          14399,
+          Math.max(59, availableBilledMinutes * 60 - 1)
+        );
+        const reservedForCall = Number(
+          ((Math.floor(maxDurationSeconds / 60) + 1) * ratePerMinute).toFixed(2)
+        );
+        callSessionId = crypto.randomUUID();
+
+        await client.query(
+          `INSERT INTO call_billing_sessions (
+             id, user_id, destination_number, destination_network,
+             rate_per_minute, reserved_amount, max_duration_seconds,
+             status, expires_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', NOW() + INTERVAL '5 minutes')`,
+          [
+            callSessionId,
+            req.authUserId,
+            normalizedDestination,
+            network,
+            ratePerMinute,
+            reservedForCall,
+            maxDurationSeconds,
+          ]
+        );
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw error;
+      } finally {
+        client.release();
       }
-
-      // Reserve the whole-minute capacity before Twilio starts dialing. The
-      // Dial time limit is one second below the billed-minute boundary so
-      // rounding cannot exceed the amount reserved for this call.
-      const maxDurationSeconds = Math.min(
-        14399,
-        Math.max(59, availableBilledMinutes * 60 - 1)
-      );
-      const reservedAmount = Number(
-        ((Math.floor(maxDurationSeconds / 60) + 1) * ratePerMinute).toFixed(2)
-      );
-      const callSessionId = crypto.randomUUID();
-
-      await pool.query(
-        `INSERT INTO call_billing_sessions (
-           id, user_id, destination_number, destination_network,
-           rate_per_minute, reserved_amount, max_duration_seconds,
-           status, expires_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', NOW() + INTERVAL '5 minutes')`,
-        [
-          callSessionId,
-          req.authUserId,
-          normalizedDestination,
-          network,
-          ratePerMinute,
-          reservedAmount,
-          maxDurationSeconds,
-        ]
-      );
 
       return res.json({
         canCall: true,

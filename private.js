@@ -722,6 +722,42 @@ router.get("/private/signals/:callId", async (req, res) => {
   }
 });
 
+const iceCredentialLimits = new Map();
+
+router.get("/private/ice-servers", async (req, res) => {
+  const now = Date.now();
+  const key = String(req.authUserId || req.ip || "unknown");
+  let bucket = iceCredentialLimits.get(key);
+  if (!bucket || now >= bucket.resetAt) {
+    bucket = { count: 0, resetAt: now + 15 * 60 * 1000 };
+    iceCredentialLimits.set(key, bucket);
+  }
+  bucket.count += 1;
+  if (bucket.count > 15) {
+    return res.status(429).json({ error: "Too many ICE credential requests. Try again later." });
+  }
+
+  const accountSid = String(process.env.TWILIO_ACCOUNT_SID || "").trim();
+  const apiKey = String(process.env.TWILIO_API_KEY || "").trim();
+  const apiSecret = String(process.env.TWILIO_API_SECRET || "").trim();
+  if (!accountSid || !apiKey || !apiSecret) {
+    return res.status(503).json({ error: "Private-call relay credentials are not configured." });
+  }
+
+  try {
+    const twilio = require("twilio");
+    const client = twilio(apiKey, apiSecret, { accountSid });
+    const token = await client.tokens.create({ ttl: 3600 });
+    return res.json({
+      iceServers: token.iceServers || token.ice_servers,
+      ttl: Number(token.ttl || 3600),
+    });
+  } catch (error) {
+    console.error("[private/ice-servers] Error:", error.message || error);
+    return res.status(502).json({ error: "Could not obtain private-call relay credentials." });
+  }
+});
+
 router.ensureReady = () => privateSchemaReady;
 
 module.exports = router;

@@ -2436,7 +2436,7 @@ router.get(
     try {
       const result = await pool.query(
         `SELECT s.call_sid, s.caller_user_id, s.caller_identity,
-                s.destination, s.call_type, s.status, s.dial_call_sid,
+                s.destination, s.call_type, s.direction, s.status, s.dial_call_sid,
                 s.dial_status, s.duration_seconds, s.created_at, s.ended_at,
                 c.amount AS charged_amount,
                 b.status AS billing_session_status,
@@ -2444,7 +2444,8 @@ router.get(
                   WHEN c.id IS NOT NULL THEN 'charged'
                   WHEN b.status = 'billing_review' THEN 'review_required'
                   WHEN b.status = 'not_billable' THEN 'not_billable'
-                  WHEN s.call_type = 'external' AND s.dial_status = 'completed' THEN 'not_charged'
+                  WHEN s.direction = 'outgoing' AND s.call_type = 'external'
+                    AND s.dial_status = 'completed' THEN 'not_charged'
                   ELSE 'not_billable'
                 END AS billing_status
          FROM voice_call_sessions s
@@ -2461,6 +2462,7 @@ router.get(
           callerIdentity: row.caller_identity,
           destination: row.destination,
           callType: row.call_type,
+          direction: row.direction || "outgoing",
           status: row.status,
           dialCallSid: row.dial_call_sid,
           dialStatus: row.dial_status,

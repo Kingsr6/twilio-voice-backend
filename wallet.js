@@ -6,6 +6,7 @@ const {
   detectNetwork,
   calculateBilledMinutes,
   calculateCost,
+  calculateCallReservation,
 } = require("./billing-utils");
 const { validateFlutterwaveTransaction } = require("./payment-utils");
 
@@ -987,9 +988,9 @@ router.post(
         const balance = Number(walletResult.rows[0]?.balance || 0);
         const reservedAmount = Number(reservationResult.rows[0]?.reserved_amount || 0);
         availableBalance = Math.max(0, balance - reservedAmount);
-        const availableBilledMinutes = Math.floor(availableBalance / ratePerMinute);
+        const reservation = calculateCallReservation(availableBalance, ratePerMinute);
 
-        if (availableBilledMinutes < 1) {
+        if (!reservation) {
           await client.query("ROLLBACK");
           return res.json({
             canCall: false,
@@ -1003,13 +1004,8 @@ router.post(
 
         // Reserve whole-minute capacity under a wallet row lock so concurrent
         // pre-call requests cannot reserve the same funds twice.
-        maxDurationSeconds = Math.min(
-          14399,
-          Math.max(59, availableBilledMinutes * 60 - 1)
-        );
-        const reservedForCall = Number(
-          ((Math.floor(maxDurationSeconds / 60) + 1) * ratePerMinute).toFixed(2)
-        );
+        maxDurationSeconds = reservation.maxDurationSeconds;
+        const reservedForCall = reservation.reservedAmount;
         callSessionId = crypto.randomUUID();
 
         await client.query(

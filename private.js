@@ -297,6 +297,31 @@ router.get("/private/me", async (req, res) => {
   }
 });
 
+router.get("/private/devices", async (req, res) => {
+  if (!requireActiveAccount(req, res)) return;
+  try {
+    const result = await pool.query(
+      "SELECT device_id,device_type,device_name,status,created_at,last_seen_at " +
+      "FROM private_devices WHERE user_id=$1 ORDER BY last_seen_at DESC LIMIT 50",
+      [req.authUserId]
+    );
+    return res.json({
+      devices: result.rows.map((device) => ({
+        deviceId: device.device_id,
+        deviceType: device.device_type,
+        deviceName: device.device_name,
+        status: device.status,
+        createdAt: device.created_at,
+        lastSeenAt: device.last_seen_at,
+        current: device.device_id === req.privateDeviceId,
+      })),
+    });
+  } catch (error) {
+    console.error("[private/devices] List error:", error.message || error);
+    return res.status(500).json({ error: "Could not load registered devices." });
+  }
+});
+
 router.get("/private/directory/:gcId", async (req, res) => {
   if (!requireActiveAccount(req, res)) return;
   try {

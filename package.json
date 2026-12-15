@@ -5,7 +5,8 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "check": "node --check index.js && node --check wallet.js && node --check private.js"
+    "check": "node --check index.js && node --check wallet.js && node --check private.js && node --check billing-utils.js && node --check test/billing-utils.test.js",
+    "test": "node --test"
   },
   "dependencies": {
     "@base44/sdk": "^0.8.46",

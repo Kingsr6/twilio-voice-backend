@@ -766,6 +766,18 @@ router.post(
       // The intent row is locked, so only one concurrent request for the same
       // tx_ref can pass this status check at a time.
       if (intent.status === "credited") {
+        // A replay is idempotent only for the exact Flutterwave transaction
+        // already recorded against this intent. A different successful
+        // transaction must never be reported as this user's prior credit.
+        const verifiedTransactionId = String(transaction.id || transaction_id);
+        if (!intent.flw_transaction_id || String(intent.flw_transaction_id) !== verifiedTransactionId) {
+          await client.query("ROLLBACK");
+          return res.status(409).json({
+            credited: false,
+            error: "This payment intent was already credited by a different transaction.",
+          });
+        }
+
         await client.query("ROLLBACK");
         const balanceResult = await pool.query(
           "SELECT balance FROM wallets WHERE user_id = $1",
@@ -776,6 +788,14 @@ router.post(
           idempotent: true,
           amount: expectedAmount,
           newBalance: Number(balanceResult.rows[0]?.balance || 0),
+        });
+      }
+
+      if (intent.status !== "pending") {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          credited: false,
+          error: "This payment intent is not eligible for credit.",
         });
       }
 
@@ -816,16 +836,41 @@ router.post(
         );
       } catch (error) {
         if (error.code === "23505") {
-          await client.query("ROLLBACK");
-          const existingBalance = await pool.query(
-            "SELECT balance FROM wallets WHERE user_id = $1",
-            [userId]
+          // A duplicate Flutterwave transaction is successful only when the
+          // existing ledger row belongs to this same user and payment intent.
+          // Never turn a uniqueness collision into a false success response.
+          const existingCredit = await client.query(
+            `SELECT user_id, tx_ref, amount, status
+             FROM funding_credits
+             WHERE flw_transaction_id = $1
+             FOR UPDATE`,
+            [String(transaction.id || transaction_id)]
           );
-          return res.json({
-            credited: true,
-            idempotent: true,
-            amount: expectedAmount,
-            newBalance: Number(existingBalance.rows[0]?.balance || 0),
+          await client.query("ROLLBACK");
+
+          const existing = existingCredit.rows[0];
+          if (
+            existing &&
+            existing.user_id === userId &&
+            existing.tx_ref === intent.tx_ref &&
+            Number(existing.amount) === expectedAmount &&
+            existing.status === "successful"
+          ) {
+            const existingBalance = await pool.query(
+              "SELECT balance FROM wallets WHERE user_id = $1",
+              [userId]
+            );
+            return res.json({
+              credited: true,
+              idempotent: true,
+              amount: expectedAmount,
+              newBalance: Number(existingBalance.rows[0]?.balance || 0),
+            });
+          }
+
+          return res.status(409).json({
+            credited: false,
+            error: "This Flutterwave transaction has already been used.",
           });
         }
         throw error;

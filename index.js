@@ -76,22 +76,6 @@ const voiceIdentitySchemaReady = identityPool.query(`
   );
   CREATE INDEX IF NOT EXISTS idx_voice_identities_user_status
     ON voice_identities(user_id, status);
-  CREATE TABLE IF NOT EXISTS voice_call_sessions (
-    call_sid TEXT PRIMARY KEY,
-    caller_user_id TEXT NOT NULL,
-    caller_identity TEXT NOT NULL,
-    destination TEXT NOT NULL,
-    call_type TEXT NOT NULL CHECK (call_type IN ('internal', 'external')),
-    status TEXT NOT NULL DEFAULT 'initiated',
-    dial_call_sid TEXT,
-    dial_status TEXT,
-    duration_seconds INTEGER,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    ended_at TIMESTAMPTZ,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-  );
-  CREATE INDEX IF NOT EXISTS idx_voice_call_sessions_user_created
-    ON voice_call_sessions(caller_user_id, created_at DESC);
 `).then(() => {
   console.log("[voice] identity authorization schema ready");
 }).then(() => true).catch((error) => {
@@ -315,7 +299,7 @@ function validateTwilioWebhook(req) {
 }
 
 async function createVoiceCallSession({ callSid, callerIdentity, destination, callType }) {
-  if (!(await voiceIdentitySchemaReady)) {
+  if (!(await voiceIdentitySchemaReady) || !(await walletRouter.ensureReady())) {
     throw new Error("Voice call session storage is unavailable.");
   }
   if (!/^CA[0-9a-fA-F]{32}$/.test(String(callSid || ""))) {
@@ -499,7 +483,7 @@ app.post("/voice/dial-status", async (req, res) => {
     if (!validateTwilioWebhook(req)) {
       return res.status(403).type("text/plain").send("Invalid Twilio signature.");
     }
-    if (!(await voiceIdentitySchemaReady)) {
+    if (!(await voiceIdentitySchemaReady) || !(await walletRouter.ensureReady())) {
       return res.status(503).type("text/plain").send("Call lifecycle storage is unavailable.");
     }
 

@@ -51,7 +51,7 @@ app.use(cors({
     return callback(new Error("Origin not allowed by CORS"));
   },
   methods: ["GET", "POST", "OPTIONS"],
-  allowedHeaders: ["Authorization", "Content-Type", "X-App-Id"],
+  allowedHeaders: ["Authorization", "Content-Type", "X-App-Id", "X-Device-Id"],
   credentials: false,
   maxAge: 600,
 }));

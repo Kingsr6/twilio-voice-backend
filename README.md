@@ -54,3 +54,23 @@ All wallet endpoints require Base44 bearer authentication.
 Run `npm run check` to perform JavaScript syntax checks for `index.js` and `wallet.js`.
 
 Live Twilio calls, Flutterwave payments, database migrations, and wallet deductions require a separately controlled test environment. Do not use production credentials for routine development tests.
+
+
+## Private calling API (P2)
+
+All private-calling endpoints require a valid Base44 bearer token and derive the user ID from that token. The browser must not send caller or recipient user UUIDs as authority.
+
+- `GET /private/me` — allocate or retrieve the authenticated user's private GlobalCall ID.
+- `GET /private/directory/:gcId` — exact GlobalCall ID lookup; returns only public display details.
+- `POST /private/devices/register` — register the authenticated user's web, Android, or iOS device.
+- `POST /private/devices/:deviceId/revoke` — revoke one of the authenticated user's devices.
+- `POST /private/calls` — create a call using `{ "callee_gc_id": "GC-12345678" }`; the server resolves both participants.
+- `GET /private/calls` — list the authenticated user's calls; use `?incoming=1` for ringing inbound calls.
+- `GET /private/calls/:callId` — retrieve a call only if the requester is a participant.
+- `POST /private/calls/:callId/accept`, `/reject`, `/missed`, `/end`, `/failed` — participant- and state-checked lifecycle transitions.
+- `POST /private/signals` — send an offer, answer, or ICE candidate; sender and recipient are derived from the call session, and payloads are limited to 16 KB.
+- `GET /private/signals/:callId` — retrieve signaling data only for call participants; signals expire after five minutes.
+- `GET /private/ice-servers` — return short-lived Twilio Network Traversal Service ICE credentials. TURN relay traffic may incur Twilio usage charges.
+- `POST /private/admin/identity-status` — admin-only activation, suspension, or disabling of a private identity; disabling also deactivates its devices and ends active private calls.
+
+Private identity allocation uses a database-locked counter. Call creation locks both participants to prevent simultaneous duplicate calls. Ringing calls expire after 45 seconds; accepted calls have a four-hour safety limit. The frontend should use these endpoints instead of writing directly to Base44 PrivateIdentity, PrivateDirectory, PrivateCall, or PrivateSignal entities.

@@ -63,6 +63,7 @@ The browser stopwatch is not the financial source of truth. The client records z
 
 - Base44 bearer tokens identify users; client-supplied user IDs are not trusted for wallet or private-call authority.
 - Twilio webhooks are validated with the Twilio request signature.
+- API responses include baseline security headers; sensitive wallet, private-call, and token routes disable caching. JSON and URL-encoded request bodies are size-limited.
 - Completed PSTN billing re-verifies the child call through Twilio REST.
 - Wallet deductions, credits, and admin adjustments use PostgreSQL transactions and row locks.
 - Call charges and payment credits have provider-level uniqueness/idempotency checks.

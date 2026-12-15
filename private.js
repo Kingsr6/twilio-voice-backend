@@ -662,7 +662,7 @@ router.post("/private/signals", async (req, res) => {
       return res.status(409).json({ error: "This call is no longer accepting signals." });
     }
     if (
-      (kind === "offer" && (!isCaller || row.status !== "ringing")) ||
+      (kind === "offer" && !isCaller) ||
       (kind === "answer" && (!isReceiver || row.status !== "accepted"))
     ) {
       await client.query("ROLLBACK");

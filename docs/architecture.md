@@ -4,7 +4,7 @@
 
 GlobalCaller separates browser/mobile presentation from authoritative calling, payment, and wallet operations.
 
-- **Client:** Base44 application. It authenticates users and presents the dialer, wallet, admin pages, and private-call interface.
+- **Client:** Base44 application. It authenticates users and presents the dialer, wallet, admin pages, and private-call interface. The development branch now uses authenticated backend APIs for private identities, directory lookup, devices, call lifecycle, signaling, admin revenue, wallet balances, reconciliation, and adjustments.
 - **Backend:** Node.js/Express service. It validates Base44 bearer tokens, verifies Twilio webhooks, checks payment transactions, and performs wallet mutations.
 - **Database:** Neon PostgreSQL. It stores wallet balances and ledgers, call sessions, private identities, devices, and private-call signaling.
 - **Voice provider:** Twilio Programmable Voice for PSTN calls and client tokens; Twilio Network Traversal Service can issue ephemeral STUN/TURN credentials for WebRTC.
@@ -66,7 +66,7 @@ The browser stopwatch is not the financial source of truth. If the browser close
 - Completed PSTN billing re-verifies the child call through Twilio REST.
 - Wallet deductions, credits, and admin adjustments use PostgreSQL transactions and row locks.
 - Call charges and payment credits have provider-level uniqueness/idempotency checks.
-- Admin financial endpoints require an authenticated admin role.
+- Admin financial endpoints require an authenticated admin role. The admin client reads Neon wallet balances and submits reason-required, idempotent adjustments; it does not write wallet values into Base44 `User.balance`.
 - Private-call signals are restricted to the two participants and expire after five minutes.
 - Directory lookups return a GlobalCall ID and display name, not the user's internal UUID.
 - TURN credentials are ephemeral and generated server-side; account credentials are never sent to clients.
@@ -83,7 +83,7 @@ The browser stopwatch is not the financial source of truth. If the browser close
 ## Remaining work
 
 - Connect the Base44 frontend admin pages to the authoritative revenue, reconciliation, call-session, and adjustment endpoints.
-- Replace direct Base44 private-call entity writes with the authenticated private API in this backend.
+- Configure `VITE_GLOBALCALL_BACKEND_URL` to a dedicated staging backend, then complete authenticated end-to-end private-call and admin finance testing. The Base44 development branch no longer writes directly to Base44 private-call entities.
 - Integrate TURN credentials into the private WebRTC client only after the account owner approves potential relay bandwidth charges.
 - Configure a dedicated staging Neon branch and point the Render PR preview to it before live integration tests.
 - Add automated integration tests for Twilio callback verification, Flutterwave replay handling, wallet concurrency, and private-call authorization.

@@ -61,7 +61,7 @@ Live Twilio calls, Flutterwave payments, database migrations, and wallet deducti
 
 All private-calling endpoints require a valid Base44 bearer token and derive the user ID from that token. The browser or mobile client must not send caller or recipient user UUIDs as authority.
 
-For native Android/iOS clients, send the Base44 session token as `Authorization: Bearer <token>` and the app ID as `X-App-Id`. Register the installation through `POST /private/devices/register` using a client-generated UUID and `device_type` of `android` or `ios`. Never embed Twilio Auth Tokens, API secrets, Flutterwave secret keys, or TURN credentials in the mobile binary.
+For native Android/iOS clients, send the Base44 session token as `Authorization: Bearer <token>` and the app ID as `X-App-Id`. Register the installation through `POST /private/devices/register` using a client-generated UUID and `device_type` of `android` or `ios`. Send that same UUID as `X-Device-Id` on every other private-calling request. The backend verifies that the device is active and belongs to the authenticated account; revoked devices are denied and cannot reactivate their existing device ID through the heartbeat endpoint. Never embed Twilio Auth Tokens, API secrets, Flutterwave secret keys, or TURN credentials in the mobile binary.
 
 - `GET /private/me` — allocate or retrieve the authenticated user's private GlobalCall ID.
 - `GET /private/directory/:gcId` — exact GlobalCall ID lookup; returns only public display details.

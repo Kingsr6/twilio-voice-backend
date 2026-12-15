@@ -624,6 +624,11 @@ router.post(
         error: "tx_ref and transaction_id are required.",
       });
     }
+    if (!/^[1-9]\d*$/.test(String(transaction_id))) {
+      return res.status(400).json({
+        error: "A valid Flutterwave transaction ID is required.",
+      });
+    }
 
     if (!FLW_SECRET_KEY) {
       return res.status(500).json({

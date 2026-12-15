@@ -71,6 +71,7 @@ The browser stopwatch is not the financial source of truth. The client records z
 - Admin financial endpoints require an authenticated admin role. The admin client reads Neon wallet balances and submits reason-required, idempotent adjustments; it does not write wallet values into Base44 `User.balance`.
 - Private-call signals are restricted to the two participants and expire after five minutes.
 - Directory lookups return a GlobalCall ID and display name, not the user's internal UUID.
+- Legacy Base44 private-call, identity, directory, device, signal, and WalletTransaction entities are admin-only; client private-call and financial writes go through the authenticated Neon-backed backend.
 - TURN credentials are ephemeral and generated server-side; account credentials are never sent to clients.
 
 ## Deployment and validation status

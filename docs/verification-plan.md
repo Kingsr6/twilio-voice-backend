@@ -1,6 +1,6 @@
 # GlobalCaller Verification Plan
 
-This document is a test plan, not a record of tests already executed. Run the live integration cases only after the preview service has a dedicated staging database and test provider credentials.
+This document distinguishes automated checks from live integration tests. A dedicated empty staging Neon project and Render backend have now been provisioned; live provider tests remain blocked until isolated Twilio and Flutterwave test credentials and the Base44 preview origin are configured.
 
 ## 1. Automated checks
 
@@ -10,7 +10,7 @@ This document is a test plan, not a record of tests already executed. Run the li
 | `node --check wallet.js` | No syntax errors | Passed in latest CI |
 | `node --check private.js` and utility/test modules | No syntax errors | Passed in latest CI |
 | `npm test` | Billing, payment-verification, and private-signaling unit tests pass | Passed in latest CI |
-| GitHub Actions backend syntax and unit-test workflow | Green | Passed on commit `739c08b` (run #142); includes voice identity-pair and TURN opt-in tests |
+| GitHub Actions backend syntax and unit-test workflow | Green | Passed on commit `875ae60` (run #143); includes voice identity-pair and TURN opt-in tests |
 
 ## 2. Wallet and payment integrity
 
@@ -67,25 +67,30 @@ This document is a test plan, not a record of tests already executed. Run the li
 | TURN credential request | Set `PRIVATE_TURN_ENABLED=true` on isolated staging and request ICE servers with valid account setup | Short-lived ICE credentials returned |
 | TURN relay connectivity | Test peers behind restrictive NATs using TURN | Media connects through relay when direct ICE fails |
 
-## 5. Isolated staging setup gate
+## 5. Isolated staging setup status
 
-Complete these steps before any live integration test:
+Provisioned on 2026-12-16:
 
-1. Provision a fresh, empty Neon staging project (or a schema-only database). Do not create a child branch from production if it would copy production user, wallet, payment, or call data.
-2. Provision a separate Render staging service with its own environment and database URL. Confirm its Render environment ID differs from production before adding credentials.
-3. Configure only staging credentials: dedicated Twilio API credentials and a safe test caller ID, Flutterwave test credentials, Base44 app settings for the development branch, and the staging database URL.
-4. Set `GLOBALCALL_ALLOWED_ORIGINS` to the exact Base44 development origin. Set `VITE_GLOBALCALL_BACKEND_URL` only on the development branch and point it to the verified staging service.
-5. Keep `WALLET_MIGRATION_ENABLED` unset unless a specific migration test is approved. Keep `PRIVATE_TURN_ENABLED` unset/false and TURN relay disabled until its potential bandwidth charges are approved.
-6. Run health/readiness checks and the integration cases below using test identities and test payment references. Never use production wallet balances or real customer calls as test fixtures.
+- Neon project: `globalcaller-staging` (`soft-shadow-86975688`), a newly created empty project in `aws-ap-southeast-1`; it was not forked from production. Backend startup created its wallet/voice schema successfully.
+- Render service: `globalcaller-staging` (`srv-dch6b4o473hc738cm760`) at `https://globalcaller-staging.onrender.com`, Singapore region, Free plan, tracking `work/globalcaller-p1-p3`. The initial build and deploy succeeded, and the `/health/live` deployment health check passed.
+- The Render service uses the new staging database URL. `BASE44_APP_ID`, `BASE_URL`, `PRIVATE_TURN_ENABLED=false`, and `WALLET_MIGRATION_ENABLED=false` are configured.
 
-No staging resources should share production database credentials, provider secrets, or Render environment scope.
+Still required before authenticated end-to-end tests:
+
+1. Add dedicated Twilio test credentials and a safe test caller ID: `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY`, `TWILIO_API_SECRET`, `TWILIO_AUTH_TOKEN`, `TWILIO_CALLER_ID`, and `TWILIO_TWIML_APP_SID`.
+2. Add Flutterwave test credentials: `FLW_SECRET_KEY` and the corresponding public key setting.
+3. Set `GLOBALCALL_ALLOWED_ORIGINS` to the exact Base44 development origin and set `VITE_GLOBALCALL_BACKEND_URL` only on the Base44 development branch to `https://globalcaller-staging.onrender.com`.
+4. Keep `WALLET_MIGRATION_ENABLED=false`. Keep `PRIVATE_TURN_ENABLED=false` until TURN relay charges are separately approved.
+5. Run health/readiness checks and the integration cases below using staging identities and test payment references. Never use production wallet balances or real customer calls as test fixtures.
+
+The staging database is empty and separate from production. Do not add production credentials or copy production user, wallet, payment, or call data into it.
 
 ## 6. Operational readiness
 
 - Configure Render health-check path to `/health/ready`.
 - Verify `/health/live` returns HTTP 200 without authentication.
 - Verify `/health/ready` returns HTTP 503 when the database or core voice configuration is unavailable.
-- Confirm the PR preview uses a dedicated Neon staging branch and non-production provider credentials.
+- Confirm the dedicated `globalcaller-staging` Render service uses the new empty Neon staging project and non-production provider credentials.
 - Confirm production Render remains on the approved production branch.
 - Verify logs do not print Base44 tokens, Twilio secrets, Flutterwave secrets, or TURN credentials.
 - Verify admin revenue and reconciliation totals against the Neon ledger.
@@ -112,4 +117,4 @@ The Base44 development branch is `globalcaller/private-finance-integration`. It 
 - `npm run lint` — passed after the private-calling and admin finance integration changes.
 - `npm run build` — passed.
 - The project-wide `npm run typecheck` still reports numerous pre-existing type errors in unrelated components. The modified private-calling and admin finance files were filtered from the typecheck output and had no reported errors.
-- The new private-calling and admin finance API clients require `VITE_GLOBALCALL_BACKEND_URL`. Leave it unset until it points to an isolated staging backend.
+- The new private-calling and admin finance API clients require `VITE_GLOBALCALL_BACKEND_URL`; configure it on the development branch to the dedicated staging backend before authenticated tests.

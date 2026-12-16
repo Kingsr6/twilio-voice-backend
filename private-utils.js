@@ -12,4 +12,12 @@ function isPrivateSignalAllowed({ kind, isCaller, isReceiver, status }) {
   return false;
 }
 
-module.exports = { isPrivateSignalAllowed };
+/**
+ * TURN relay is an explicitly opt-in feature because relayed media can incur
+ * provider bandwidth charges. Missing and malformed values remain disabled.
+ */
+function isTurnRelayEnabled(value) {
+  return String(value || "").trim().toLowerCase() === "true";
+}
+
+module.exports = { isPrivateSignalAllowed, isTurnRelayEnabled };

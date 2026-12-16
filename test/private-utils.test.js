@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { isPrivateSignalAllowed } = require("../private-utils");
+const { isPrivateSignalAllowed, isTurnRelayEnabled } = require("../private-utils");
 
 test("only the caller can send an offer during an active call", () => {
   assert.equal(isPrivateSignalAllowed({ kind: "offer", isCaller: true, isReceiver: false, status: "ringing" }), true);
@@ -23,4 +23,12 @@ test("either participant can exchange ICE candidates only during an active call"
 test("rejects non-participants and unsupported signal types", () => {
   assert.equal(isPrivateSignalAllowed({ kind: "offer", isCaller: false, isReceiver: false, status: "ringing" }), false);
   assert.equal(isPrivateSignalAllowed({ kind: "hangup", isCaller: true, isReceiver: false, status: "accepted" }), false);
+});
+
+test("TURN relay stays disabled unless explicitly enabled", () => {
+  assert.equal(isTurnRelayEnabled(undefined), false);
+  assert.equal(isTurnRelayEnabled(""), false);
+  assert.equal(isTurnRelayEnabled("false"), false);
+  assert.equal(isTurnRelayEnabled("yes"), false);
+  assert.equal(isTurnRelayEnabled("TRUE"), true);
 });

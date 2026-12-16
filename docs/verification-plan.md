@@ -66,7 +66,20 @@ This document is a test plan, not a record of tests already executed. Run the li
 | TURN credential request | Request ICE servers with a valid account setup | Short-lived ICE credentials returned |
 | TURN relay connectivity | Test peers behind restrictive NATs using TURN | Media connects through relay when direct ICE fails |
 
-## 5. Operational readiness
+## 5. Isolated staging setup gate
+
+Complete these steps before any live integration test:
+
+1. Provision a fresh, empty Neon staging project (or a schema-only database). Do not create a child branch from production if it would copy production user, wallet, payment, or call data.
+2. Provision a separate Render staging service with its own environment and database URL. Confirm its Render environment ID differs from production before adding credentials.
+3. Configure only staging credentials: dedicated Twilio API credentials and a safe test caller ID, Flutterwave test credentials, Base44 app settings for the development branch, and the staging database URL.
+4. Set `GLOBALCALL_ALLOWED_ORIGINS` to the exact Base44 development origin. Set `VITE_GLOBALCALL_BACKEND_URL` only on the development branch and point it to the verified staging service.
+5. Keep `WALLET_MIGRATION_ENABLED` unset unless a specific migration test is approved. Keep TURN relay disabled until its potential bandwidth charges are approved.
+6. Run health/readiness checks and the integration cases below using test identities and test payment references. Never use production wallet balances or real customer calls as test fixtures.
+
+No staging resources should share production database credentials, provider secrets, or Render environment scope.
+
+## 6. Operational readiness
 
 - Configure Render health-check path to `/health/ready`.
 - Verify `/health/live` returns HTTP 200 without authentication.
@@ -77,7 +90,7 @@ This document is a test plan, not a record of tests already executed. Run the li
 - Verify admin revenue and reconciliation totals against the Neon ledger.
 - Record browser, Android, iOS, and restrictive-network test results separately.
 
-## 6. Evidence to retain
+## 7. Evidence to retain
 
 For the final-year project report, retain:
 
@@ -91,7 +104,7 @@ For the final-year project report, retain:
 Do not include API keys, bearer tokens, personal phone numbers, full user UUIDs, or live TURN credentials in project evidence.
 
 
-## 7. Frontend branch checks
+## 8. Frontend branch checks
 
 The Base44 development branch is `globalcaller/private-finance-integration`. It is separate from `main`.
 

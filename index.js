@@ -475,7 +475,7 @@ app.post("/voice", async (req, res) => {
           twiml.hangup();
         } else {
           const authorized = await identityPool.query(
-            `SELECT identity
+            `SELECT identity, user_id
              FROM voice_identities
              WHERE identity = ANY($1::text[])
                AND status = 'active'`,
@@ -484,6 +484,12 @@ app.post("/voice", async (req, res) => {
 
           if (authorized.rows.length !== 2) {
             twiml.say("This internal call is not authorized or the user is unavailable.");
+            twiml.hangup();
+          } else if (authorized.rows[0].user_id === authorized.rows[1].user_id) {
+            // A user may own several legacy voice aliases. Reject a call between
+            // two aliases for the same account before session creation so the
+            // webhook returns a normal TwiML hangup instead of an HTTP error.
+            twiml.say("You cannot call another number belonging to your own account.");
             twiml.hangup();
           } else {
             await createVoiceCallSession({

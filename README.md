@@ -76,7 +76,7 @@ For native Android/iOS clients, send the Base44 session token as `Authorization:
 - `POST /private/calls/:callId/accept`, `/reject`, `/missed`, `/end`, `/failed` — participant- and state-checked lifecycle transitions.
 - `POST /private/signals` — send an offer, answer, or ICE candidate; only the caller may send the offer, only the receiver may send the answer, sender and recipient are derived from the call session, and payloads are limited to 16 KB.
 - `GET /private/signals/:callId` — retrieve signaling data only for call participants; signals expire after five minutes.
-- `GET /private/ice-servers` — return short-lived Twilio Network Traversal Service ICE credentials. TURN relay traffic may incur Twilio usage charges.
+- `GET /private/ice-servers` — return short-lived Twilio Network Traversal Service ICE credentials only when `PRIVATE_TURN_ENABLED=true` is explicitly set on the backend. It returns HTTP 503 by default; TURN relay traffic may incur Twilio usage charges.
 - `POST /private/admin/identity-status` — admin-only activation, suspension, or disabling of a private identity; device authentication is blocked while the identity is inactive, active calls are ended, and individual device revocation records are preserved.
 
 Private identity allocation uses a database-locked counter. Call creation locks both participants to prevent simultaneous duplicate calls. Ringing calls expire after 45 seconds; accepted calls have a four-hour safety limit. The frontend should use these endpoints instead of writing directly to Base44 PrivateIdentity, PrivateDirectory, PrivateCall, or PrivateSignal entities.
@@ -94,7 +94,7 @@ The legacy `POST /wallet/migrate` endpoint is disabled unless the backend enviro
 
 ## Backend checks
 
-Run `npm run check` for JavaScript syntax checks and `npm test` for the built-in Node test suite. The suite covers Nigerian number normalization, network detection, per-minute rounding, NGN charge calculation, Flutterwave transaction-to-intent verification, private signaling roles, and same-account internal voice identity rejection.
+Run `npm run check` for JavaScript syntax checks and `npm test` for the built-in Node test suite. The suite covers Nigerian number normalization, network detection, per-minute rounding, NGN charge calculation, Flutterwave transaction-to-intent verification, private signaling roles, same-account internal voice identity rejection, and fail-closed TURN opt-in.
 
 ## Project documentation
 

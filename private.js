@@ -1,6 +1,6 @@
 const express = require("express");
 const wallet = require("./wallet");
-const { isPrivateSignalAllowed } = require("./private-utils");
+const { isPrivateSignalAllowed, isTurnRelayEnabled } = require("./private-utils");
 
 const router = express.Router();
 const pool = wallet.dbPool;
@@ -788,6 +788,9 @@ const iceCredentialLimits = new Map();
 
 router.get("/private/ice-servers", async (req, res) => {
   if (!requireActiveAccount(req, res)) return;
+  if (!isTurnRelayEnabled(process.env.PRIVATE_TURN_ENABLED)) {
+    return res.status(503).json({ error: "TURN relay is disabled until explicitly enabled for this environment." });
+  }
   const now = Date.now();
   const key = String(req.authUserId || req.ip || "unknown");
   let bucket = iceCredentialLimits.get(key);

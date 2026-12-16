@@ -73,7 +73,7 @@ The browser stopwatch is not the financial source of truth. The client records z
 - Private API requests require both the authenticated Base44 account token and an active registered device ID in `X-Device-Id`; device ownership is checked server-side, and revoked device IDs cannot reactivate themselves through heartbeat requests.
 - Directory lookups return a GlobalCall ID and display name, not the user's internal UUID.
 - Legacy Base44 private-call, identity, directory, device, signal, and WalletTransaction entities are admin-only; client private-call and financial writes go through the authenticated Neon-backed backend.
-- TURN credentials are ephemeral and generated server-side; account credentials are never sent to clients.
+- TURN credential issuance is disabled by default and requires `PRIVATE_TURN_ENABLED=true` on the backend; when explicitly enabled, credentials are ephemeral and generated server-side. Account credentials are never sent to clients.
 
 ## Deployment and validation status
 

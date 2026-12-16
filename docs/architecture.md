@@ -77,7 +77,7 @@ The browser stopwatch is not the financial source of truth. The client records z
 
 ## Deployment and validation status
 
-- Backend syntax is checked by GitHub Actions for `index.js`, `wallet.js`, and `private.js`.
+- Backend syntax is checked by GitHub Actions for the API modules, shared billing/payment/voice/private utilities, and test files; the Node test suite runs on each qualifying PR update.
 - Read-only wallet reconciliation was checked against Neon: actual and expected balances matched at ₦16,427.25 across five accounts.
 - No live Twilio call, Flutterwave payment, wallet adjustment, or private WebRTC call was used as a test.
 - The production Render service has not been deployed from the current draft PR.
@@ -86,9 +86,9 @@ The browser stopwatch is not the financial source of truth. The client records z
 
 ## Remaining work
 
-- Connect the Base44 frontend admin pages to the authoritative revenue, reconciliation, call-session, and adjustment endpoints.
+- Complete isolated staging verification of the Base44 admin pages against the authoritative revenue, reconciliation, call-session, and adjustment endpoints; the frontend integration is implemented, but no live end-to-end test has been run.
 - Configure `VITE_GLOBALCALL_BACKEND_URL` to a dedicated staging backend, then complete authenticated end-to-end private-call and admin finance testing. The Base44 development branch no longer writes directly to Base44 private-call entities.
 - Integrate TURN credentials into the private WebRTC client only after the account owner approves potential relay bandwidth charges.
 - Configure a dedicated staging Neon branch and point the Render PR preview to it before live integration tests.
-- Add automated integration tests for Twilio callback verification, Flutterwave replay handling, wallet concurrency, and private-call authorization.
+- Add isolated integration tests for Twilio callback verification, Flutterwave replay handling, wallet concurrency, and database-backed private-call authorization; current automated tests cover pure billing, payment-validation, signaling-policy, and voice-identity-pair helpers.
 - Capture end-to-end test evidence for the final-year project after staging is isolated.

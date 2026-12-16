@@ -764,6 +764,40 @@ app.get("/wallet/call-history", walletRouter.authMiddleware, callHistoryRateLimi
   }
 });
 
+// Public, secret-free diagnostics consumed by the development dialer.
+// Deep mode verifies the staging Twilio account without returning credentials.
+app.get("/voice/health", async (req, res) => {
+  const configured = Boolean(
+    TWILIO_ACCOUNT_SID &&
+    TWILIO_API_KEY &&
+    TWILIO_API_SECRET &&
+    TWILIO_TWIML_APP_SID &&
+    TWILIO_AUTH_TOKEN
+  );
+  const deep = String(req.query.deep || "") === "1";
+  let credentialsVerified = null;
+  let problem = configured ? null : "Twilio server configuration is incomplete.";
+
+  if (configured && deep) {
+    try {
+      const client = twilio(TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN);
+      await client.api.accounts(TWILIO_ACCOUNT_SID).fetch();
+      credentialsVerified = true;
+    } catch (error) {
+      credentialsVerified = false;
+      problem = "Twilio credentials could not be verified. Check the staging Twilio configuration.";
+      console.error("[voice/health] Twilio verification failed:", error.code || error.status || "provider_error");
+    }
+  }
+
+  return res.status(configured && credentialsVerified !== false ? 200 : 503).json({
+    ok: configured && credentialsVerified !== false,
+    revision: String(process.env.RENDER_GIT_COMMIT || process.env.RENDER_GIT_COMMIT_SHA || "unknown"),
+    problem,
+    credentials_verified: credentialsVerified,
+  });
+});
+
 app.use(walletRouter);
 app.use(privateRouter);
 

@@ -79,7 +79,7 @@ Still required before authenticated end-to-end tests:
 
 1. Add dedicated Twilio test credentials and a safe test caller ID: `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY`, `TWILIO_API_SECRET`, `TWILIO_AUTH_TOKEN`, `TWILIO_CALLER_ID`, and `TWILIO_TWIML_APP_SID`.
 2. Add Flutterwave test credentials: `FLW_SECRET_KEY` and the corresponding public key setting.
-3. Set `GLOBALCALL_ALLOWED_ORIGINS` to the exact Base44 development origin and set `VITE_GLOBALCALL_BACKEND_URL` only on the Base44 development branch to `https://globalcaller-staging.onrender.com`.
+3. `GLOBALCALL_ALLOWED_ORIGINS` is configured on staging for the exact Base44 branch preview origin `https://preview-sandbox--6a1ac9bc6bb8f97c3ef1d688--b-4c6d42e.base44.app`. The four Base44 API clients now use `https://globalcaller-staging.onrender.com` as a development-preview-only fallback when `import.meta.env.DEV` is true; production builds remain fail-closed unless `VITE_GLOBALCALL_BACKEND_URL` is explicitly set.
 4. Keep `WALLET_MIGRATION_ENABLED=false`. Keep `PRIVATE_TURN_ENABLED=false` until TURN relay charges are separately approved.
 5. Run health/readiness checks and the integration cases below using staging identities and test payment references. Never use production wallet balances or real customer calls as test fixtures.
 
@@ -117,4 +117,4 @@ The Base44 development branch is `globalcaller/private-finance-integration`. It 
 - `npm run lint` — passed after the private-calling and admin finance integration changes.
 - `npm run build` — passed.
 - The project-wide `npm run typecheck` still reports numerous pre-existing type errors in unrelated components. The modified private-calling and admin finance files were filtered from the typecheck output and had no reported errors.
-- The new private-calling and admin finance API clients require `VITE_GLOBALCALL_BACKEND_URL`; configure it on the development branch to the dedicated staging backend before authenticated tests.
+- Private calling, voice, wallet, and admin-finance clients use the isolated staging URL only in Vite development preview when no explicit backend URL is configured. Production builds remain fail-closed until an explicit `VITE_GLOBALCALL_BACKEND_URL` is set.

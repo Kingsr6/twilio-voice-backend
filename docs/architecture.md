@@ -81,14 +81,14 @@ The browser stopwatch is not the financial source of truth. The client records z
 - Read-only wallet reconciliation was checked against Neon: actual and expected balances matched at ₦16,427.25 across five accounts.
 - No live Twilio call, Flutterwave payment, wallet adjustment, or private WebRTC call was used as a test.
 - The production Render service has not been deployed from the current draft PR.
-- The PR preview auto-deployed an earlier development branch and shares the Render environment ID with production. Its database secret values are masked, so it must not be treated as isolated staging until its database URL is verified or changed.
+- A dedicated Render staging service (`srv-dch6b4o473hc738cm760`) now runs in Singapore against a newly created, empty Neon project (`soft-shadow-86975688`); it is separate from production data and credentials. Its first deployment succeeded and the wallet/voice schema initialized. Provider credentials and Base44 origin configuration remain intentionally incomplete.
 - Additive voice and wallet-adjustment tables are present in the Neon production branch; no wallet balance or ledger rows were changed by this development work.
 
 ## Remaining work
 
 - Complete isolated staging verification of the Base44 admin pages against the authoritative revenue, reconciliation, call-session, and adjustment endpoints; the frontend integration is implemented, but no live end-to-end test has been run.
-- Configure `VITE_GLOBALCALL_BACKEND_URL` to a dedicated staging backend, then complete authenticated end-to-end private-call and admin finance testing. The Base44 development branch no longer writes directly to Base44 private-call entities.
+- Configure `GLOBALCALL_ALLOWED_ORIGINS` and `VITE_GLOBALCALL_BACKEND_URL` for the Base44 development origin and dedicated staging backend, then complete authenticated end-to-end private-call and admin finance testing. The Base44 development branch no longer writes directly to Base44 private-call entities.
 - Integrate TURN credentials into the private WebRTC client only after the account owner approves potential relay bandwidth charges.
-- Configure a dedicated staging Neon branch and point the Render PR preview to it before live integration tests.
+- Add dedicated Twilio and Flutterwave test credentials to the isolated staging service before live integration tests. Do not use production provider credentials.
 - Add isolated integration tests for Twilio callback verification, Flutterwave replay handling, wallet concurrency, and database-backed private-call authorization; current automated tests cover pure billing, payment-validation, signaling-policy, and voice-identity-pair helpers.
 - Capture end-to-end test evidence for the final-year project after staging is isolated.

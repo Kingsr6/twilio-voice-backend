@@ -5,6 +5,7 @@ const { Pool } = require("pg");
 const walletRouter = require("./wallet");
 const privateRouter = require("./private");
 const { normalizeNigerianNumber } = require("./billing-utils");
+const { isVoiceIdentityPairAllowed } = require("./voice-utils");
 
 const app = express();
 
@@ -485,7 +486,7 @@ app.post("/voice", async (req, res) => {
           if (authorized.rows.length !== 2) {
             twiml.say("This internal call is not authorized or the user is unavailable.");
             twiml.hangup();
-          } else if (authorized.rows[0].user_id === authorized.rows[1].user_id) {
+          } else if (!isVoiceIdentityPairAllowed(authorized.rows[0].user_id, authorized.rows[1].user_id)) {
             // A user may own several legacy voice aliases. Reject a call between
             // two aliases for the same account before session creation so the
             // webhook returns a normal TwiML hangup instead of an HTTP error.

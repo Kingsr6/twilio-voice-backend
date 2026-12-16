@@ -10,7 +10,7 @@ This document is a test plan, not a record of tests already executed. Run the li
 | `node --check wallet.js` | No syntax errors | Passed in latest CI |
 | `node --check private.js` and utility/test modules | No syntax errors | Passed in latest CI |
 | `npm test` | Billing, payment-verification, and private-signaling unit tests pass | Passed in latest CI |
-| GitHub Actions backend syntax workflow | Green | Passed on commit `0607c3b` (run #130) |
+| GitHub Actions backend syntax and unit-test workflow | Green | Passed on commit `c875cf9` (run #133); includes voice identity-pair tests |
 
 ## 2. Wallet and payment integrity
 

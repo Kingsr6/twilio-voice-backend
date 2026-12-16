@@ -63,7 +63,8 @@ This document is a test plan, not a record of tests already executed. Run the li
 | Native auth without bearer token | Call a private endpoint without a valid Base44 bearer token | Request rejected |
 | Revoked device replay | Re-register a device UUID after it has been revoked | Backend rejects the revoked UUID; a new device UUID is required |
 | Account reactivation | Reactivate a suspended account after one device was explicitly revoked | Previously active devices remain usable; an inactive device may re-register; revoked devices remain revoked |
-| TURN credential request | Request ICE servers with a valid account setup | Short-lived ICE credentials returned |
+| TURN disabled by default | Request ICE servers while `PRIVATE_TURN_ENABLED` is unset or false | HTTP 503; no Twilio ICE credentials are issued |
+| TURN credential request | Set `PRIVATE_TURN_ENABLED=true` on isolated staging and request ICE servers with valid account setup | Short-lived ICE credentials returned |
 | TURN relay connectivity | Test peers behind restrictive NATs using TURN | Media connects through relay when direct ICE fails |
 
 ## 5. Isolated staging setup gate
@@ -74,7 +75,7 @@ Complete these steps before any live integration test:
 2. Provision a separate Render staging service with its own environment and database URL. Confirm its Render environment ID differs from production before adding credentials.
 3. Configure only staging credentials: dedicated Twilio API credentials and a safe test caller ID, Flutterwave test credentials, Base44 app settings for the development branch, and the staging database URL.
 4. Set `GLOBALCALL_ALLOWED_ORIGINS` to the exact Base44 development origin. Set `VITE_GLOBALCALL_BACKEND_URL` only on the development branch and point it to the verified staging service.
-5. Keep `WALLET_MIGRATION_ENABLED` unset unless a specific migration test is approved. Keep TURN relay disabled until its potential bandwidth charges are approved.
+5. Keep `WALLET_MIGRATION_ENABLED` unset unless a specific migration test is approved. Keep `PRIVATE_TURN_ENABLED` unset/false and TURN relay disabled until its potential bandwidth charges are approved.
 6. Run health/readiness checks and the integration cases below using test identities and test payment references. Never use production wallet balances or real customer calls as test fixtures.
 
 No staging resources should share production database credentials, provider secrets, or Render environment scope.

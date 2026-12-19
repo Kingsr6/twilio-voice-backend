@@ -825,6 +825,11 @@ app.post("/webhooks/flutterwave", async (req, res) => {
 
   try {
     const result = await walletRouter.processFlutterwaveWebhook(String(transactionId));
+    if (result && result.ok === false && Number(result.statusCode) >= 500) {
+      // Return non-200 only for transient backend/provider failures so
+      // Flutterwave retries delivery; the reconciler is the second safety net.
+      return res.status(500).end();
+    }
     if (result?.reviewRequired || (result && result.ok === false)) {
       console.warn("[flutterwave/webhook] Verified event requires review:", result.error || result.reason || "not_credited");
     } else if (result?.credited) {

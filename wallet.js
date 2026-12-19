@@ -646,7 +646,7 @@ async function applyVerifiedFlutterwaveCredit({ transaction, requestedTransactio
 
 async function fetchFlutterwaveTransactionById(transactionId) {
   if (!FLW_SECRET_KEY) throw new Error("Flutterwave server configuration is missing.");
-  if (!/^[1-9]\\d*$/.test(String(transactionId || ""))) {
+  if (!/^[1-9]\d*$/.test(String(transactionId || ""))) {
     const error = new Error("Invalid Flutterwave transaction ID."); error.statusCode = 400; throw error;
   }
   const response = await fetch("https://api.flutterwave.com/v3/transactions/" + encodeURIComponent(String(transactionId)) + "/verify", {

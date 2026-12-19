@@ -33,7 +33,7 @@ jobs:
 
       - name: Reconcile pending Flutterwave payments
         env:
-          NODE_ENV: test
+          NODE_ENV: production
           DATABASE_URL: ${{ secrets.GC_STAGING_DATABASE_URL }}
           FLW_SECRET_KEY: ${{ secrets.GC_STAGING_FLW_SECRET_KEY }}
           FLW_RECONCILE_LIMIT: "50"

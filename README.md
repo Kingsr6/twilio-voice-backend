@@ -42,7 +42,7 @@ All wallet endpoints require Base44 bearer authentication.
 - `GET /wallet/transactions`
 - `GET /wallet/admin/balances` — admin-only, joins Base44 user profiles to authoritative Neon wallet balances.
 - `GET /wallet/admin/revenue` — admin-only, reads successful records from `call_charges`
-- `GET /wallet/admin/reconciliation` — admin-only, reconciles balances against migration opening balances, funding credits, call charges, and admin adjustments; pending payment intents are shown separately.
+- `GET /wallet/admin/reconciliation` — admin-only, reconciles balances against migration opening balances, funding credits, call charges, and admin adjustments; pending, expired, and review-required payment intents are reported separately, with the manual-review queue exposed to admins.
 - `POST /wallet/admin/adjust` — admin-only, atomic and idempotent wallet adjustment with a required reason and adjustment reference.
 - `GET /wallet/admin/adjustments` — admin-only adjustment audit history.
 - `GET /wallet/admin/call-sessions` — admin-only server-side call lifecycle and billing-status review.

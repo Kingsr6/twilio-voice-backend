@@ -49,20 +49,27 @@ All wallet endpoints require Base44 bearer authentication.
 
 ## Flutterwave webhook and payment recovery
 
-- POST /webhooks/flutterwave is the public provider callback. It checks Flutterwave's verif-hash header against FLW_SECRET_HASH using a constant-time comparison. It does not use browser authentication.
-- The webhook payload is only a notification. The backend re-verifies the transaction with Flutterwave using FLW_SECRET_KEY, then checks transaction ID, server-generated tx_ref, exact intent owner, whole-naira amount, NGN currency, and the intent expiry window before crediting.
+- POST `/webhooks/flutterwave` is the public provider callback. It checks Flutterwave's `verif-hash` header against `FLW_SECRET_HASH` using a constant-time comparison. It does not use browser authentication.
+- The webhook payload is only a notification. The backend re-verifies the transaction with Flutterwave using `FLW_SECRET_KEY`, then checks transaction ID, server-generated `tx_ref`, exact intent owner, whole-naira amount, NGN currency, and the intent expiry window before crediting.
 - Wallet top-up intents accept whole-naira amounts from ₦100 through ₦1,000,000 and expire 30 minutes after creation.
 - Browser callback and webhook use the same database-locked credit operation. The unique Flutterwave transaction ID and exact user/intent/amount match prevent a replay or a transaction belonging to another account from being treated as an idempotent success.
-- A Render Cron Job must run node scripts/reconcile-flutterwave.js every five minutes. It verifies pending and recently expired intents with Flutterwave's verify_by_reference endpoint. A successful transaction created before the intent expiry can still be credited if the browser callback/webhook was delayed. A success created after expiry is marked review_required and is not automatically credited.
-- The reconciler checks intents for up to 48 hours and records attempt count, last-check time, and a sanitized error. It uses a PostgreSQL advisory lock so overlapping runs do not reconcile the same queue concurrently.
+- The reconciler checks pending and recently expired intents for up to 48 hours and records attempt count, last-check time, and a sanitized error. It uses a PostgreSQL advisory lock so overlapping runs do not reconcile the same queue concurrently.
+- A GitHub Actions workflow at `.github/workflows/flutterwave-reconcile.yml` runs the reconciliation script every five minutes. It is defined on the repository's default `main` branch (GitHub requires scheduled workflows to exist on the default branch) and checks out the isolated `work/globalcaller-p1-p3` implementation branch to execute the script.
+- Configure repository Actions secrets `GC_STAGING_DATABASE_URL` and `GC_STAGING_FLW_SECRET_KEY` with the isolated staging Neon connection string and Flutterwave TEST secret key. Do not use production database credentials or Flutterwave LIVE keys. The workflow fails closed when either secret is missing.
+- GitHub scheduled workflows are best-effort and may be delayed; Flutterwave webhooks remain the immediate payment notification path. The reconciliation workflow is recovery protection, not a substitute for the webhook.
+- A successful transaction created before intent expiry can still be credited if its browser callback/webhook was delayed. A successful transaction created after expiry is marked `review_required` and is not automatically credited.
 
 ### Provider dashboard setup
 
-In Flutterwave Dashboard → Settings → Webhooks, set the callback URL to the deployed backend's /webhooks/flutterwave endpoint, configure the same secret hash stored in Render as FLW_SECRET_HASH, subscribe to charge.completed, and enable retries. Do not use the staging URL for live transactions.
+In Flutterwave Dashboard → Settings → Webhooks, configure the staging callback URL only in the Flutterwave TEST environment, set the same secret hash stored in the staging Render service as `FLW_SECRET_HASH`, subscribe to `charge.completed` if the dashboard offers event selection, and enable retries. Do not use the staging URL for live transactions.
 
-### Render staging cron configuration
+### GitHub Actions staging reconciliation setup
 
-Create a Render Cron Job for this repository and branch work/globalcaller-p1-p3 with build command npm install, start command node scripts/reconcile-flutterwave.js, and schedule */5 * * * *. Configure the same isolated staging DATABASE_URL and FLW_SECRET_KEY used by the staging web service, plus FLW_RECONCILE_LIMIT=50. Never copy production database or Flutterwave live credentials into staging.
+In the GitHub repository, open Settings → Secrets and variables → Actions → New repository secret. Add:
+- `GC_STAGING_DATABASE_URL`: the isolated staging Neon database URL (not production).
+- `GC_STAGING_FLW_SECRET_KEY`: Flutterwave TEST secret key only.
+
+Never paste secrets into workflow files, commits, chat messages, or screenshots. The workflow runs `node scripts/reconcile-flutterwave.js` every five minutes with a 50-intent batch limit and verified database TLS.
 
 ## Voice endpoints
 
@@ -75,7 +82,6 @@ Create a Render Cron Job for this repository and branch work/globalcaller-p1-p3 
 Run `npm run check` for JavaScript syntax checks and `npm test` for unit tests covering billing, payment verification, private signaling authorization, and cross-account internal voice identity checks.
 
 Live Twilio calls, Flutterwave payments, database migrations, and wallet deductions require a separately controlled test environment. Do not use production credentials for routine development tests.
-
 
 ## Private calling API (P2)
 
@@ -99,7 +105,6 @@ For native Android/iOS clients, send the Base44 session token as `Authorization:
 
 Private identity allocation uses a database-locked counter. Call creation locks both participants to prevent simultaneous duplicate calls. Ringing calls expire after 45 seconds; accepted calls have a four-hour safety limit. The frontend should use these endpoints instead of writing directly to Base44 PrivateIdentity, PrivateDirectory, PrivateCall, or PrivateSignal entities.
 
-
 ## Wallet migration safety
 
 The legacy `POST /wallet/migrate` endpoint is disabled unless the backend environment explicitly sets `WALLET_MIGRATION_ENABLED=true`. Keep this variable unset on production. Set it only on an isolated staging backend after verifying its database and provider configuration. The guard applies to both dry-run and write mode.
@@ -109,7 +114,6 @@ The legacy `POST /wallet/migrate` endpoint is disabled unless the backend enviro
 - `GET /health/live` — process liveness; no credentials or database access.
 - `GET /health/ready` — dependency readiness for the database, core Twilio/Base44 voice configuration, voice identity directory schema, and private-calling schema, plus a separate payment configuration flag. It returns HTTP 503 when a core dependency is unavailable. It does not expose secrets.
 
-
 ## Backend checks
 
 Run `npm run check` for JavaScript syntax checks and `npm test` for the built-in Node test suite. The suite covers Nigerian number normalization, network detection, per-minute rounding, NGN charge calculation, Flutterwave transaction-to-intent verification, private signaling roles, same-account internal voice identity rejection, and fail-closed TURN opt-in.
@@ -117,4 +121,4 @@ Run `npm run check` for JavaScript syntax checks and `npm test` for the built-in
 ## Project documentation
 
 - [Architecture and security notes](docs/architecture.md)
-- [Verification and final-year project evidence plan](docs/verification-plan.md)
+- [Verification and final-year project notes](docs/verification-plan.md)

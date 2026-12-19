@@ -40,6 +40,7 @@ This document distinguishes automated checks from live integration tests. A dedi
 | Payment-intent expiry | Leave an intent unpaid beyond 30 minutes | Intent becomes expired and cannot be used for a later-created payment |
 | Delayed webhook before expiry | Deliver a webhook after 30 minutes for a transaction Flutterwave created before expiry | Backend recovers and credits the payment once |
 | Late provider success after expiry | Use a provider transaction created after the 30-minute expiry | No automatic wallet credit; intent is marked review_required |
+| Admin manual-review queue | Create a review_required test intent and call the admin reconciliation endpoint as an admin and a regular user | Admin sees the review queue and sanitized reason; regular user receives HTTP 403 |
 | Reconciliation retry and overlap | Run two reconciliation jobs at the same time | Advisory lock allows one active reconciliation run; next scheduled run retries eligible records |
 | Admin adjustment replay | Submit the same adjustment reference twice | One adjustment and one wallet change |
 | Admin adjustment reason | Submit an adjustment without a reason | Request rejected |

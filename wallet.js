@@ -8,7 +8,12 @@ const {
   calculateCost,
   calculateCallReservation,
 } = require("./billing-utils");
-const { validateFlutterwaveTransaction } = require("./payment-utils");
+const {
+  isWholeNairaAmount,
+  paymentOccurredWithinIntentWindow,
+  isSameFundingCredit,
+  validateFlutterwaveTransaction,
+} = require("./payment-utils");
 
 const router = express.Router();
 
@@ -67,14 +72,18 @@ async function initSchema() {
     );
 
     CREATE TABLE IF NOT EXISTS payment_intents (
-      id                  TEXT PRIMARY KEY,
-      user_id             TEXT NOT NULL,
-      amount              NUMERIC(12,2) NOT NULL,
-      tx_ref              TEXT NOT NULL UNIQUE,
-      status              TEXT NOT NULL DEFAULT 'pending',
-      flw_transaction_id  TEXT UNIQUE,
-      created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      credited_at         TIMESTAMPTZ
+      id                       TEXT PRIMARY KEY,
+      user_id                  TEXT NOT NULL,
+      amount                   NUMERIC(12,2) NOT NULL,
+      tx_ref                   TEXT NOT NULL UNIQUE,
+      status                   TEXT NOT NULL DEFAULT 'pending',
+      flw_transaction_id       TEXT UNIQUE,
+      created_at               TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      credited_at              TIMESTAMPTZ,
+      expires_at               TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '30 minutes'),
+      reconciliation_attempts  INTEGER NOT NULL DEFAULT 0,
+      last_reconciled_at       TIMESTAMPTZ,
+      last_reconciliation_error TEXT
     );
 
     CREATE TABLE IF NOT EXISTS funding_credits (
@@ -107,6 +116,15 @@ async function initSchema() {
     -- Keep schema upgrades idempotent for both fresh and existing databases.
     ALTER TABLE payment_intents
       ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'NGN';
+    ALTER TABLE payment_intents ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+    ALTER TABLE payment_intents ADD COLUMN IF NOT EXISTS reconciliation_attempts INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE payment_intents ADD COLUMN IF NOT EXISTS last_reconciled_at TIMESTAMPTZ;
+    ALTER TABLE payment_intents ADD COLUMN IF NOT EXISTS last_reconciliation_error TEXT;
+    UPDATE payment_intents SET expires_at = created_at + INTERVAL '30 minutes' WHERE expires_at IS NULL;
+    ALTER TABLE payment_intents ALTER COLUMN expires_at SET DEFAULT (NOW() + INTERVAL '30 minutes');
+    ALTER TABLE payment_intents ALTER COLUMN expires_at SET NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_payment_intents_reconciliation
+      ON payment_intents(status, expires_at, last_reconciled_at);
 
     ALTER TABLE call_charges
       ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'NGN';
@@ -506,6 +524,223 @@ router.get(
   }
 );
 
+
+async function applyVerifiedFlutterwaveCredit({ transaction, requestedTransactionId, expectedTxRef, expectedUserId }) {
+  const txRef = String(expectedTxRef || transaction?.tx_ref || "").trim();
+  if (!txRef) return { ok: false, statusCode: 400, error: "Payment reference is missing." };
+  const client = await pool.connect();
+  let transactionOpen = false;
+  try {
+    await client.query("BEGIN");
+    transactionOpen = true;
+    const intentResult = await client.query("SELECT * FROM payment_intents WHERE tx_ref = $1 FOR UPDATE", [txRef]);
+    const intent = intentResult.rows[0];
+    if (!intent) {
+      await client.query("ROLLBACK"); transactionOpen = false;
+      return { ok: false, statusCode: 404, error: "Payment intent was not found." };
+    }
+    if (expectedUserId && intent.user_id !== expectedUserId) {
+      await client.query("ROLLBACK"); transactionOpen = false;
+      return { ok: false, statusCode: 403, error: "Payment intent owner mismatch." };
+    }
+    const verification = validateFlutterwaveTransaction(transaction, intent, requestedTransactionId);
+    if (!verification.ok) {
+      await client.query("ROLLBACK"); transactionOpen = false;
+      return { ok: false, statusCode: 400, error: verification.error };
+    }
+    const verifiedTransactionId = verification.transactionId;
+    const amount = verification.amount;
+
+    if (intent.status === "credited") {
+      if (String(intent.flw_transaction_id || "") !== verifiedTransactionId) {
+        await client.query("ROLLBACK"); transactionOpen = false;
+        return { ok: false, statusCode: 409, error: "This intent was already credited by a different transaction." };
+      }
+      const balanceResult = await client.query("SELECT balance FROM wallets WHERE user_id = $1", [intent.user_id]);
+      await client.query("COMMIT"); transactionOpen = false;
+      return { ok: true, credited: true, idempotent: true, amount, newBalance: Number(balanceResult.rows[0]?.balance || 0) };
+    }
+    if (!["pending", "expired"].includes(intent.status)) {
+      await client.query("ROLLBACK"); transactionOpen = false;
+      return { ok: false, statusCode: 409, error: "This payment intent is not eligible for credit." };
+    }
+
+    if (!paymentOccurredWithinIntentWindow(transaction, intent)) {
+      const expiresAt = new Date(intent.expires_at).getTime();
+      const paymentAt = new Date(transaction.created_at || NaN).getTime();
+      if (Number.isFinite(expiresAt) && Date.now() >= expiresAt &&
+          (!Number.isFinite(paymentAt) || paymentAt > expiresAt)) {
+        await client.query(
+          "UPDATE payment_intents SET status = 'review_required', last_reconciled_at = NOW(), last_reconciliation_error = 'provider_success_after_intent_expiry' WHERE id = $1 AND status IN ('pending', 'expired')",
+          [intent.id]
+        );
+        await client.query("COMMIT"); transactionOpen = false;
+        return { ok: false, statusCode: 409, reviewRequired: true, error: "Flutterwave reports a payment after the payment intent expired; manual review is required." };
+      }
+      await client.query("ROLLBACK"); transactionOpen = false;
+      return { ok: false, statusCode: 409, error: "The provider payment timestamp is missing or outside the payment-intent window." };
+    }
+
+    const existingResult = await client.query(
+      "SELECT user_id, tx_ref, flw_transaction_id, amount, status FROM funding_credits WHERE flw_transaction_id = $1 FOR UPDATE",
+      [verifiedTransactionId]
+    );
+    const existing = existingResult.rows[0];
+    if (existing) {
+      if (!isSameFundingCredit(existing, { userId: intent.user_id, txRef: intent.tx_ref, transactionId: verifiedTransactionId, amount })) {
+        await client.query("ROLLBACK"); transactionOpen = false;
+        return { ok: false, statusCode: 409, error: "This Flutterwave transaction has already been used by another account or payment intent." };
+      }
+      await client.query(
+        "UPDATE payment_intents SET status = 'credited', flw_transaction_id = $1, credited_at = COALESCE(credited_at, NOW()), last_reconciled_at = NOW(), last_reconciliation_error = NULL WHERE id = $2",
+        [verifiedTransactionId, intent.id]
+      );
+      const balanceResult = await client.query("SELECT balance FROM wallets WHERE user_id = $1", [intent.user_id]);
+      await client.query("COMMIT"); transactionOpen = false;
+      return { ok: true, credited: true, idempotent: true, amount, newBalance: Number(balanceResult.rows[0]?.balance || 0) };
+    }
+
+    await client.query("INSERT INTO wallets (user_id, balance) VALUES ($1, 0) ON CONFLICT (user_id) DO NOTHING", [intent.user_id]);
+    await client.query("SELECT balance FROM wallets WHERE user_id = $1 FOR UPDATE", [intent.user_id]);
+    const creditId = "cr_" + Date.now() + "_" + crypto.randomBytes(6).toString("hex");
+    await client.query(
+      "INSERT INTO funding_credits (id, user_id, amount, tx_ref, flw_transaction_id, flw_ref, status) VALUES ($1, $2, $3, $4, $5, $6, 'successful')",
+      [creditId, intent.user_id, amount, intent.tx_ref, verifiedTransactionId, transaction.flw_ref || null]
+    );
+    const balanceUpdate = await client.query(
+      "UPDATE wallets SET balance = balance + $1, updated_at = NOW() WHERE user_id = $2 RETURNING balance",
+      [amount, intent.user_id]
+    );
+    const markResult = await client.query(
+      "UPDATE payment_intents SET status = 'credited', flw_transaction_id = $1, credited_at = NOW(), last_reconciled_at = NOW(), last_reconciliation_error = NULL WHERE id = $2 AND status IN ('pending', 'expired')",
+      [verifiedTransactionId, intent.id]
+    );
+    if (markResult.rowCount !== 1) {
+      await client.query("ROLLBACK"); transactionOpen = false;
+      return { ok: false, statusCode: 409, error: "Payment intent state changed before credit could be committed." };
+    }
+    await client.query("COMMIT"); transactionOpen = false;
+    return { ok: true, credited: true, idempotent: false, amount, newBalance: Number(balanceUpdate.rows[0]?.balance || 0) };
+  } catch (error) {
+    if (transactionOpen) await client.query("ROLLBACK").catch(() => {});
+    if (error.code === "23505") {
+      const transactionId = String(transaction?.id || requestedTransactionId || "");
+      const duplicate = await pool.query(
+        "SELECT user_id, tx_ref, flw_transaction_id, amount, status FROM funding_credits WHERE flw_transaction_id = $1",
+        [transactionId]
+      );
+      const existing = duplicate.rows[0];
+      const expected = { userId: expectedUserId, txRef, transactionId, amount: Number(transaction?.amount) };
+      if (existing && expectedUserId && isSameFundingCredit(existing, expected)) {
+        const balance = await pool.query("SELECT balance FROM wallets WHERE user_id = $1", [expectedUserId]);
+        return { ok: true, credited: true, idempotent: true, amount: expected.amount, newBalance: Number(balance.rows[0]?.balance || 0) };
+      }
+      return { ok: false, statusCode: 409, error: "This Flutterwave transaction has already been used." };
+    }
+    console.error("[wallet/flutterwave-credit] Database error:", error.message || error);
+    return { ok: false, statusCode: 500, error: "Could not safely credit the verified payment." };
+  } finally {
+    client.release();
+  }
+}
+
+async function fetchFlutterwaveTransactionById(transactionId) {
+  if (!FLW_SECRET_KEY) throw new Error("Flutterwave server configuration is missing.");
+  if (!/^[1-9]\\d*$/.test(String(transactionId || ""))) {
+    const error = new Error("Invalid Flutterwave transaction ID."); error.statusCode = 400; throw error;
+  }
+  const response = await fetch("https://api.flutterwave.com/v3/transactions/" + encodeURIComponent(String(transactionId)) + "/verify", {
+    method: "GET",
+    headers: { Authorization: "Bearer " + FLW_SECRET_KEY, "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(10000),
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || payload?.status !== "success") {
+    const error = new Error("Flutterwave transaction verification is temporarily unavailable.");
+    error.statusCode = response.status >= 500 ? 502 : 400; throw error;
+  }
+  return payload.data;
+}
+
+async function fetchFlutterwaveTransactionByReference(txRef) {
+  if (!FLW_SECRET_KEY) throw new Error("Flutterwave server configuration is missing.");
+  const url = new URL("https://api.flutterwave.com/v3/transactions/verify_by_reference");
+  url.searchParams.set("tx_ref", String(txRef));
+  const response = await fetch(url, {
+    method: "GET",
+    headers: { Authorization: "Bearer " + FLW_SECRET_KEY, "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(10000),
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || payload?.status !== "success") {
+    const error = new Error("Flutterwave reference verification is temporarily unavailable.");
+    error.statusCode = response.status === 404 ? 404 : (response.status >= 500 ? 502 : 400); throw error;
+  }
+  return payload.data;
+}
+
+async function reconcilePendingFlutterwavePayments({ limit = 50 } = {}) {
+  if (!FLW_SECRET_KEY) throw new Error("FLW_SECRET_KEY is not configured for reconciliation.");
+  const safeLimit = Math.min(100, Math.max(1, Number.parseInt(limit, 10) || 50));
+  const lockClient = await pool.connect();
+  let lockHeld = false;
+  const summary = { scanned: 0, credited: 0, idempotent: 0, expired: 0, reviewRequired: 0, pending: 0, errors: 0 };
+  try {
+    const lockResult = await lockClient.query("SELECT pg_try_advisory_lock($1) AS locked", [72190619]);
+    lockHeld = lockResult.rows[0]?.locked === true;
+    if (!lockHeld) return { ...summary, skipped: true, reason: "reconciliation_already_running" };
+    const intents = await pool.query(
+      "SELECT id, user_id, tx_ref, status, expires_at FROM payment_intents WHERE status IN ('pending', 'expired') AND created_at >= NOW() - INTERVAL '48 hours' AND (last_reconciled_at IS NULL OR last_reconciled_at < NOW() - INTERVAL '5 minutes') ORDER BY created_at ASC LIMIT $1",
+      [safeLimit]
+    );
+    summary.scanned = intents.rows.length;
+    for (const intent of intents.rows) {
+      try {
+        const transaction = await fetchFlutterwaveTransactionByReference(intent.tx_ref);
+        if (!transaction || transaction.status !== "successful") {
+          const updated = await pool.query(
+            "UPDATE payment_intents SET status = CASE WHEN status = 'pending' AND expires_at <= NOW() THEN 'expired' ELSE status END, reconciliation_attempts = reconciliation_attempts + 1, last_reconciled_at = NOW(), last_reconciliation_error = NULL WHERE id = $1 AND status IN ('pending', 'expired') RETURNING status",
+            [intent.id]
+          );
+          if (updated.rows[0]?.status === "expired") summary.expired += 1;
+          else summary.pending += 1;
+          continue;
+        }
+        const result = await applyVerifiedFlutterwaveCredit({
+          transaction,
+          requestedTransactionId: String(transaction.id || ""),
+          expectedTxRef: intent.tx_ref,
+          expectedUserId: intent.user_id,
+        });
+        if (result.ok) {
+          if (result.idempotent) summary.idempotent += 1;
+          else summary.credited += 1;
+        } else if (result.reviewRequired) {
+          summary.reviewRequired += 1;
+        } else {
+          summary.errors += 1;
+          await pool.query(
+            "UPDATE payment_intents SET reconciliation_attempts = reconciliation_attempts + 1, last_reconciled_at = NOW(), last_reconciliation_error = $2 WHERE id = $1 AND status IN ('pending', 'expired')",
+            [intent.id, String(result.error || "verification_mismatch").slice(0, 240)]
+          );
+        }
+      } catch (error) {
+        const isNotFound = Number(error.statusCode) === 404;
+        const updated = await pool.query(
+          "UPDATE payment_intents SET status = CASE WHEN status = 'pending' AND expires_at <= NOW() AND $2 THEN 'expired' ELSE status END, reconciliation_attempts = reconciliation_attempts + 1, last_reconciled_at = NOW(), last_reconciliation_error = $3 WHERE id = $1 AND status IN ('pending', 'expired') RETURNING status",
+          [intent.id, isNotFound, String(error.statusCode || "provider_error").slice(0, 80)]
+        );
+        if (updated.rows[0]?.status === "expired") summary.expired += 1;
+        else summary.errors += 1;
+      }
+    }
+    return summary;
+  } finally {
+    if (lockHeld) await lockClient.query("SELECT pg_advisory_unlock($1)", [72190619]).catch(() => {});
+    lockClient.release();
+  }
+}
+
 // ============================================================
 // POST /wallet/intent
 //
@@ -523,20 +758,9 @@ router.post(
     const userId =
       req.authUserId;
 
-    if (
-      !Number.isFinite(amount) ||
-      amount < 100
-    ) {
+    if (!isWholeNairaAmount(req.body.amount)) {
       return res.status(400).json({
-        error:
-          "Minimum wallet funding amount is ₦100.",
-      });
-    }
-
-    if (amount > 1000000) {
-      return res.status(400).json({
-        error:
-          "Maximum wallet funding amount is ₦1,000,000.",
+        error: "Wallet funding must be a whole NGN amount between ₦100 and ₦1,000,000.",
       });
     }
 
@@ -651,7 +875,7 @@ router.post(
           error: "Payment intent was not found for this account.",
         });
       }
-      if (!["pending", "credited"].includes(intent.status)) {
+      if (!["pending", "expired", "credited"].includes(intent.status)) {
         return res.status(409).json({
           credited: false,
           error: "This payment intent is not eligible for verification.",
@@ -697,7 +921,6 @@ router.post(
       }
 
       transaction = verifyData.data;
-
       if (!transaction || transaction.status !== "successful") {
         return res.status(400).json({
           credited: false,
@@ -712,206 +935,25 @@ router.post(
       });
     }
 
-    const client = await pool.connect();
-
-    try {
-      // BEGIN MUST happen before SELECT ... FOR UPDATE so the intent lock
-      // is held until COMMIT/ROLLBACK.
-      await client.query("BEGIN");
-
-      const intentResult = await client.query(
-        `SELECT *
-         FROM payment_intents
-         WHERE tx_ref = $1
-         FOR UPDATE`,
-        [String(tx_ref)]
-      );
-
-      if (intentResult.rows.length === 0) {
-        await client.query("ROLLBACK");
-        return res.status(404).json({
-          credited: false,
-          error: "Unknown payment intent.",
-        });
-      }
-
-      const intent = intentResult.rows[0];
-
-      if (intent.user_id !== userId) {
-        await client.query("ROLLBACK");
-        return res.status(403).json({
-          credited: false,
-          error: "Payment intent does not belong to this account.",
-        });
-      }
-
-      const verification = validateFlutterwaveTransaction(transaction, intent, transaction_id);
-      if (!verification.ok) {
-        await client.query("ROLLBACK");
-        return res.status(400).json({
-          credited: false,
-          error: verification.error,
-        });
-      }
-      const expectedAmount = verification.amount;
-      const verifiedTransactionId = verification.transactionId;
-
-      // The intent row is locked, so only one concurrent request for the same
-      // tx_ref can pass this status check at a time.
-      if (intent.status === "credited") {
-        // A replay is idempotent only for the exact Flutterwave transaction
-        // already recorded against this intent. A different successful
-        // transaction must never be reported as this user's prior credit.
-        if (!intent.flw_transaction_id || String(intent.flw_transaction_id) !== verifiedTransactionId) {
-          await client.query("ROLLBACK");
-          return res.status(409).json({
-            credited: false,
-            error: "This payment intent was already credited by a different transaction.",
-          });
-        }
-
-        await client.query("ROLLBACK");
-        const balanceResult = await pool.query(
-          "SELECT balance FROM wallets WHERE user_id = $1",
-          [userId]
-        );
-        return res.json({
-          credited: true,
-          idempotent: true,
-          amount: expectedAmount,
-          newBalance: Number(balanceResult.rows[0]?.balance || 0),
-        });
-      }
-
-      if (intent.status !== "pending") {
-        await client.query("ROLLBACK");
-        return res.status(409).json({
-          credited: false,
-          error: "This payment intent is not eligible for credit.",
-        });
-      }
-
-      // Lock/create the authenticated user's wallet inside this transaction.
-      await client.query(
-        `INSERT INTO wallets (user_id, balance)
-         VALUES ($1, 0)
-         ON CONFLICT (user_id) DO NOTHING`,
-        [userId]
-      );
-
-      const walletResult = await client.query(
-        `SELECT balance
-         FROM wallets
-         WHERE user_id = $1
-         FOR UPDATE`,
-        [userId]
-      );
-
-      const currentBalance = Number(walletResult.rows[0]?.balance || 0);
-
-      const creditId =
-        "cr_" + Date.now() + "_" + Math.random().toString(36).slice(2, 10);
-
-      try {
-        await client.query(
-          `INSERT INTO funding_credits (
-             id, user_id, amount, tx_ref, flw_transaction_id, flw_ref, status
-           ) VALUES ($1, $2, $3, $4, $5, $6, 'successful')`,
-          [
-            creditId,
-            userId,
-            expectedAmount,
-            intent.tx_ref,
-            verifiedTransactionId,
-            transaction.flw_ref || flw_ref || null,
-          ]
-        );
-      } catch (error) {
-        if (error.code === "23505") {
-          // A uniqueness error aborts the current PostgreSQL transaction.
-          // Roll it back before checking whether this was a legitimate replay.
-          await client.query("ROLLBACK");
-          const existingCredit = await pool.query(
-            `SELECT user_id, tx_ref, amount, status
-             FROM funding_credits
-             WHERE flw_transaction_id = $1`,
-            [verifiedTransactionId]
-          );
-
-          // A duplicate Flutterwave transaction is successful only when the
-          // existing ledger row belongs to this same user and payment intent.
-          const existing = existingCredit.rows[0];
-          if (
-            existing &&
-            existing.user_id === userId &&
-            existing.tx_ref === intent.tx_ref &&
-            Number(existing.amount) === expectedAmount &&
-            existing.status === "successful"
-          ) {
-            const existingBalance = await pool.query(
-              "SELECT balance FROM wallets WHERE user_id = $1",
-              [userId]
-            );
-            return res.json({
-              credited: true,
-              idempotent: true,
-              amount: expectedAmount,
-              newBalance: Number(existingBalance.rows[0]?.balance || 0),
-            });
-          }
-
-          return res.status(409).json({
-            credited: false,
-            error: "This Flutterwave transaction has already been used.",
-          });
-        }
-        throw error;
-      }
-
-      const newBalance = currentBalance + expectedAmount;
-
-      await client.query(
-        `UPDATE wallets
-         SET balance = $1, updated_at = NOW()
-         WHERE user_id = $2`,
-        [newBalance, userId]
-      );
-
-      const markResult = await client.query(
-        `UPDATE payment_intents
-         SET status = 'credited',
-             flw_transaction_id = $1,
-             credited_at = NOW()
-         WHERE id = $2
-           AND status = 'pending'`,
-        [verifiedTransactionId, intent.id]
-      );
-
-      if (markResult.rowCount !== 1) {
-        await client.query("ROLLBACK");
-        return res.status(409).json({
-          credited: false,
-          error: "Payment intent state changed before the credit could be committed.",
-        });
-      }
-
-      await client.query("COMMIT");
-
-      return res.json({
-        credited: true,
-        amount: expectedAmount,
-        newBalance,
-      });
-    } catch (error) {
-      await client.query("ROLLBACK").catch(() => {});
-      console.error("[wallet/credit] Error:", error);
-      return res.status(500).json({
+    const result = await applyVerifiedFlutterwaveCredit({
+      transaction,
+      requestedTransactionId: String(transaction_id),
+      expectedTxRef: String(tx_ref),
+      expectedUserId: userId,
+    });
+    if (!result.ok) {
+      return res.status(result.statusCode || 500).json({
         credited: false,
-        error: "Server error while crediting wallet.",
+        reviewRequired: result.reviewRequired === true,
+        error: result.error,
       });
-    } finally {
-      client.release();
     }
+    return res.json({
+      credited: true,
+      idempotent: result.idempotent === true,
+      amount: result.amount,
+      newBalance: result.newBalance,
+    });
   }
 );
 
@@ -1397,8 +1439,7 @@ async function chargeCallSessionFromTwilio({ parentCallSid, dialCallSid, dialSta
          SET status = 'charged', provider_call_id = $2,
              duration_seconds = $3, billed_minutes = $4,
              amount = $5, charged_at = NOW(), updated_at = NOW()
-         WHERE id = $1`,
-        [session.id, verifiedCall.providerCallId, verifiedCall.durationSeconds,
+         WHERE id = $1`,        [session.id, verifiedCall.providerCallId, verifiedCall.durationSeconds,
           billedMinutes, cost]
       );
       await client.query("COMMIT");
@@ -2097,8 +2138,7 @@ router.get(
           missingWallet: row.missing_wallet === true,
         })),
         source: "neon_wallets_funding_credits_call_charges_wallet_adjustments_migration_audit",
-      });
-    } catch (error) {
+      });    } catch (error) {
       console.error("[wallet/admin/reconciliation] Error:", error.message || error);
       return res.status(500).json({ error: "Could not reconcile wallet balances." });
     }
@@ -2797,8 +2837,7 @@ router.post(
                   ON CONFLICT (user_id)
                   DO NOTHING
                 `,
-                [
-                  user.id,
+                [                  user.id,
                   base44Balance,
                   existingBalance,
                 ]
@@ -3138,5 +3177,18 @@ router.dbPool = pool;
 router.bindCallBillingSession = bindCallBillingSession;
 router.bindLatestCallBillingSession = bindLatestCallBillingSession;
 router.chargeCallSessionFromTwilio = chargeCallSessionFromTwilio;
+router.processFlutterwaveWebhook = async (transactionId) => {
+  const transaction = await fetchFlutterwaveTransactionById(transactionId);
+  if (!transaction || transaction.status !== "successful") {
+    return { ok: true, ignored: true, reason: "transaction_not_successful" };
+  }
+  return applyVerifiedFlutterwaveCredit({
+    transaction,
+    requestedTransactionId: String(transactionId),
+    expectedTxRef: String(transaction.tx_ref || ""),
+  });
+};
+router.reconcilePendingFlutterwavePayments = reconcilePendingFlutterwavePayments;
+router.closePool = () => pool.end();
 
 module.exports = router;

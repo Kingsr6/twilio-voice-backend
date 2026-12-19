@@ -30,6 +30,17 @@ This document distinguishes automated checks from live integration tests. A dedi
 | Payment reference mismatch | Verify a successful Flutterwave transaction against a different intent reference | Credit rejected |
 | Payment amount mismatch | Verify a transaction with an amount different from the intent | Credit rejected |
 | Duplicate Flutterwave transaction | Replay an already credited provider transaction ID | Idempotent success only for the original owner/intent; no second credit |
+| Fractional wallet funding | Create an intent for ₦100.50 or a non-integer amount | Request rejected; no payment intent is created |
+| Minimum/maximum funding boundary | Create intents for ₦99, ₦100, and ₦1,000,001 | Only ₦100 is accepted at the lower boundary; amounts above ₦1,000,000 are rejected |
+| Missing or incorrect Flutterwave webhook signature | POST a test event without the configured verif-hash or with a different value | HTTP 401; no provider verification or wallet mutation |
+| Valid signed webhook | Send a test charge.completed event with a matching Flutterwave transaction | Backend re-verifies the provider transaction before one ledger credit |
+| Duplicate webhook delivery | Replay the same signed successful webhook | No second credit; exact same intent returns idempotent outcome |
+| Cross-account transaction replay | Attempt to apply a provider transaction already used by another user/intent | HTTP conflict/review; no second wallet credit |
+| Pending-payment reconciliation | Leave a test intent pending, then complete a provider test payment without using the browser callback | Scheduled reconciler finds the transaction by tx_ref and credits once |
+| Payment-intent expiry | Leave an intent unpaid beyond 30 minutes | Intent becomes expired and cannot be used for a later-created payment |
+| Delayed webhook before expiry | Deliver a webhook after 30 minutes for a transaction Flutterwave created before expiry | Backend recovers and credits the payment once |
+| Late provider success after expiry | Use a provider transaction created after the 30-minute expiry | No automatic wallet credit; intent is marked review_required |
+| Reconciliation retry and overlap | Run two reconciliation jobs at the same time | Advisory lock allows one active reconciliation run; next scheduled run retries eligible records |
 | Admin adjustment replay | Submit the same adjustment reference twice | One adjustment and one wallet change |
 | Admin adjustment reason | Submit an adjustment without a reason | Request rejected |
 | Admin balance source | Compare the admin user list with Neon wallets | Displayed balances match the authoritative Neon wallet rows |
@@ -78,7 +89,8 @@ Provisioned on 2026-12-16:
 Still required before authenticated end-to-end tests:
 
 1. Add dedicated Twilio test credentials and a safe test caller ID: `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY`, `TWILIO_API_SECRET`, `TWILIO_AUTH_TOKEN`, `TWILIO_CALLER_ID`, and `TWILIO_TWIML_APP_SID`.
-2. Add Flutterwave test credentials: `FLW_SECRET_KEY` and the corresponding public key setting.
+2. Add isolated Flutterwave test credentials: FLW_SECRET_KEY, the corresponding public key setting, and FLW_SECRET_HASH (the exact secret hash configured on the Flutterwave test dashboard webhook).
+3. Create the Render Cron Job described in the README. Give it the same staging DATABASE_URL and FLW_SECRET_KEY; do not copy production credentials.
 3. `GLOBALCALL_ALLOWED_ORIGINS` is configured on staging for the exact Base44 branch preview origin `https://preview-sandbox--6a1ac9bc6bb8f97c3ef1d688--b-4c6d42e.base44.app`. The four Base44 API clients now use `https://globalcaller-staging.onrender.com` as a development-preview-only fallback when `import.meta.env.DEV` is true; production builds remain fail-closed unless `VITE_GLOBALCALL_BACKEND_URL` is explicitly set.
 4. Keep `WALLET_MIGRATION_ENABLED=false`. Keep `PRIVATE_TURN_ENABLED=false` until TURN relay charges are separately approved.
 5. Run health/readiness checks and the integration cases below using staging identities and test payment references. Never use production wallet balances or real customer calls as test fixtures.

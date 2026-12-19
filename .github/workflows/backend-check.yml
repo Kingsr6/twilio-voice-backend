@@ -4,6 +4,8 @@ on:
   pull_request:
     branches:
       - main
+      - security/harden-api-and-db
+      - fix/authoritative-call-billing
     paths:
       - "**/*.js"
       - "package.json"
@@ -24,3 +26,5 @@ jobs:
           node-version: 20
       - name: Check JavaScript syntax
         run: npm run check
+      - name: Run backend unit tests
+        run: npm test

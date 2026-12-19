@@ -697,8 +697,7 @@ async function reconcilePendingFlutterwavePayments({ limit = 50 } = {}) {
     // verification so a payment made before expiry can still be recovered.
     await pool.query(
       "UPDATE payment_intents SET status = 'expired', last_reconciled_at = NULL, last_reconciliation_error = NULL WHERE status = 'pending' AND expires_at <= NOW()"
-    );
-    const intents = await pool.query(
+    );    const intents = await pool.query(
       "SELECT id, user_id, tx_ref, status, expires_at FROM payment_intents WHERE status IN ('pending', 'expired') AND created_at >= NOW() - INTERVAL '48 hours' AND (last_reconciled_at IS NULL OR last_reconciled_at < NOW() - INTERVAL '5 minutes') ORDER BY created_at ASC LIMIT $1",
       [safeLimit]
     );
@@ -1397,8 +1396,7 @@ async function chargeCallSessionFromTwilio({ parentCallSid, dialCallSid, dialSta
          SET balance = balance - $1, updated_at = NOW()
          WHERE user_id = $2
            AND balance >= $1 + COALESCE((
-             SELECT SUM(reserved_amount)
-             FROM call_billing_sessions
+             SELECT SUM(reserved_amount)             FROM call_billing_sessions
              WHERE user_id = $2
                AND status IN ('ready', 'initiated', 'billing_review')
                AND expires_at > NOW()
@@ -2012,7 +2010,7 @@ router.get(
     }
 
     try {
-      const [summaryResult, mismatchResult, pendingResult] = await Promise.all([
+      const [summaryResult, mismatchResult, pendingResult, reviewRequiredResult] = await Promise.all([
         pool.query(
           `WITH user_ids AS (
              SELECT user_id FROM wallets
@@ -2097,8 +2095,7 @@ router.get(
            LEFT JOIN wallets w ON w.user_id = ids.user_id
            LEFT JOIN migration_audit m
              ON m.user_id = ids.user_id AND m.status = 'migrated'
-           LEFT JOIN credits c ON c.user_id = ids.user_id
-           LEFT JOIN charges ch ON ch.user_id = ids.user_id
+           LEFT JOIN credits c ON c.user_id = ids.user_id           LEFT JOIN charges ch ON ch.user_id = ids.user_id
            LEFT JOIN adjustments a ON a.user_id = ids.user_id
            WHERE ABS(COALESCE(w.balance, 0) -
              (COALESCE(m.migrated_pg_balance, 0)
@@ -2117,10 +2114,22 @@ router.get(
            LIMIT 100`
         ),
         pool.query(
-          `SELECT COUNT(*)::integer AS pending_count,
-                  COALESCE(SUM(amount), 0)::numeric(14,2) AS pending_amount
+          `SELECT
+             COUNT(*) FILTER (WHERE status = 'pending')::integer AS pending_count,
+             COALESCE(SUM(amount) FILTER (WHERE status = 'pending'), 0)::numeric(14,2) AS pending_amount,
+             COUNT(*) FILTER (WHERE status = 'expired')::integer AS expired_count,
+             COALESCE(SUM(amount) FILTER (WHERE status = 'expired'), 0)::numeric(14,2) AS expired_amount,
+             COUNT(*) FILTER (WHERE status = 'review_required')::integer AS review_required_count,
+             COALESCE(SUM(amount) FILTER (WHERE status = 'review_required'), 0)::numeric(14,2) AS review_required_amount
            FROM payment_intents
-           WHERE status = 'pending'`
+           WHERE status IN ('pending', 'expired', 'review_required')`
+        ),
+        pool.query(
+          `SELECT id, user_id, tx_ref, amount, expires_at, reconciliation_attempts, last_reconciliation_error
+           FROM payment_intents
+           WHERE status = 'review_required'
+           ORDER BY created_at DESC
+           LIMIT 50`
         ),
       ]);
 
@@ -2136,8 +2145,21 @@ router.get(
         pendingPayments: {
           count: Number(pending.pending_count || 0),
           amount: Number(pending.pending_amount || 0),
-          note: "Pending intents are not treated as wallet credits.",
+          expiredCount: Number(pending.expired_count || 0),
+          expiredAmount: Number(pending.expired_amount || 0),
+          reviewRequiredCount: Number(pending.review_required_count || 0),
+          reviewRequiredAmount: Number(pending.review_required_amount || 0),
+          note: "Pending and expired intents are not wallet credits. Review-required payments need manual follow-up.",
         },
+        reviewRequiredIntents: reviewRequiredResult.rows.map((row) => ({
+          id: row.id,
+          userId: row.user_id,
+          txRef: row.tx_ref,
+          amount: Number(row.amount || 0),
+          expiresAt: row.expires_at,
+          reconciliationAttempts: Number(row.reconciliation_attempts || 0),
+          lastError: row.last_reconciliation_error || null,
+        })),
         mismatches: mismatchResult.rows.map((row) => ({
           userId: row.user_id,
           actualBalance: Number(row.actual_balance || 0),
@@ -2797,8 +2819,7 @@ router.post(
           // Read existing Neon wallet.
           // ------------------------------------------------------
 
-          const walletResult =
-            await db.query(
+          const walletResult =            await db.query(
               `
                 SELECT balance
                 FROM wallets

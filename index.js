@@ -819,7 +819,7 @@ app.post("/webhooks/flutterwave", async (req, res) => {
 
   const event = String(req.body?.event || "");
   const transactionId = req.body?.data?.id;
-  if (event !== "charge.completed" || !/^[1-9]\\d*$/.test(String(transactionId || ""))) {
+  if (event !== "charge.completed" || !/^[1-9]\d*$/.test(String(transactionId || ""))) {
     return res.status(200).end();
   }
 

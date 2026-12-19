@@ -22,10 +22,11 @@ For local development, copy `.env.example` to `.env` and replace the placeholder
 - `TWILIO_TWIML_APP_SID`
 - `TWILIO_CALLER_ID`
 - `TWILIO_AUTH_TOKEN`
-- `FLW_SECRET_KEY`
+- `FLW_SECRET_KEY` (Flutterwave secret key; server-side only)
+- `FLW_SECRET_HASH` (the webhook secret hash configured in Flutterwave Settings → Webhooks; server-side only)
 - `public_key` (Flutterwave public key; safe to return to the authenticated browser)
 
-Optional: `BASE_URL` is the externally reachable backend URL; `GLOBALCALL_ALLOWED_ORIGINS` is a comma-separated list of additional browser origins; `WALLET_MIGRATION_ENABLED=true` is permitted only on isolated staging environments.
+Optional: `FLW_RECONCILE_LIMIT` caps payment intents processed per cron run (default 50); `BASE_URL` is the externally reachable backend URL; `GLOBALCALL_ALLOWED_ORIGINS` is a comma-separated list of additional browser origins; `WALLET_MIGRATION_ENABLED=true` is permitted only on isolated staging environments.
 
 ## Wallet endpoints
 
@@ -45,6 +46,23 @@ All wallet endpoints require Base44 bearer authentication.
 - `POST /wallet/admin/adjust` — admin-only, atomic and idempotent wallet adjustment with a required reason and adjustment reference.
 - `GET /wallet/admin/adjustments` — admin-only adjustment audit history.
 - `GET /wallet/admin/call-sessions` — admin-only server-side call lifecycle and billing-status review.
+
+## Flutterwave webhook and payment recovery
+
+- POST /webhooks/flutterwave is the public provider callback. It checks Flutterwave's verif-hash header against FLW_SECRET_HASH using a constant-time comparison. It does not use browser authentication.
+- The webhook payload is only a notification. The backend re-verifies the transaction with Flutterwave using FLW_SECRET_KEY, then checks transaction ID, server-generated tx_ref, exact intent owner, whole-naira amount, NGN currency, and the intent expiry window before crediting.
+- Wallet top-up intents accept whole-naira amounts from ₦100 through ₦1,000,000 and expire 30 minutes after creation.
+- Browser callback and webhook use the same database-locked credit operation. The unique Flutterwave transaction ID and exact user/intent/amount match prevent a replay or a transaction belonging to another account from being treated as an idempotent success.
+- A Render Cron Job must run node scripts/reconcile-flutterwave.js every five minutes. It verifies pending and recently expired intents with Flutterwave's verify_by_reference endpoint. A successful transaction created before the intent expiry can still be credited if the browser callback/webhook was delayed. A success created after expiry is marked review_required and is not automatically credited.
+- The reconciler checks intents for up to 48 hours and records attempt count, last-check time, and a sanitized error. It uses a PostgreSQL advisory lock so overlapping runs do not reconcile the same queue concurrently.
+
+### Provider dashboard setup
+
+In Flutterwave Dashboard → Settings → Webhooks, set the callback URL to the deployed backend's /webhooks/flutterwave endpoint, configure the same secret hash stored in Render as FLW_SECRET_HASH, subscribe to charge.completed, and enable retries. Do not use the staging URL for live transactions.
+
+### Render staging cron configuration
+
+Create a Render Cron Job for this repository and branch work/globalcaller-p1-p3 with build command npm install, start command node scripts/reconcile-flutterwave.js, and schedule */5 * * * *. Configure the same isolated staging DATABASE_URL and FLW_SECRET_KEY used by the staging web service, plus FLW_RECONCILE_LIMIT=50. Never copy production database or Flutterwave live credentials into staging.
 
 ## Voice endpoints
 

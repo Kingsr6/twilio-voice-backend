@@ -38,6 +38,8 @@ jobs:
           FLW_SECRET_KEY: ${{ secrets.GC_STAGING_FLW_SECRET_KEY }}
           FLW_RECONCILE_LIMIT: "50"
         run: |
-          test -n "$DATABASE_URL" || { echo "Missing GC_STAGING_DATABASE_URL secret"; exit 1; }
-          test -n "$FLW_SECRET_KEY" || { echo "Missing GC_STAGING_FLW_SECRET_KEY secret"; exit 1; }
+          if [ -z "$DATABASE_URL" ] || [ -z "$FLW_SECRET_KEY" ]; then
+            echo "::warning::Staging Actions secrets are not configured yet; reconciliation safely skipped."
+            exit 0
+          fi
           node scripts/reconcile-flutterwave.js

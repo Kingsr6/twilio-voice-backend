@@ -6,6 +6,7 @@ const walletRouter = require("./wallet");
 const privateRouter = require("./private");
 const { normalizeNigerianNumber } = require("./billing-utils");
 const { isVoiceIdentityPairAllowed } = require("./voice-utils");
+const { isValidFlutterwaveWebhookSignature } = require("./payment-utils");
 
 const app = express();
 
@@ -802,18 +803,11 @@ app.get("/voice/health", async (req, res) => {
 // Flutterwave webhook: authenticate the provider's verif-hash header before
 // re-verifying the transaction with Flutterwave's API. Never trust webhook
 // payload amounts, references, or customer IDs as credit authority.
-function safeSecretHashMatch(received, expected) {
-  if (typeof received !== "string" || !expected) return false;
-  const left = Buffer.from(received, "utf8");
-  const right = Buffer.from(expected, "utf8");
-  return left.length === right.length && require("crypto").timingSafeEqual(left, right);
-}
-
 app.post("/webhooks/flutterwave", async (req, res) => {
   if (!FLW_SECRET_HASH) {
     return res.status(503).json({ error: "Flutterwave webhook secret hash is not configured." });
   }
-  if (!safeSecretHashMatch(req.get("verif-hash"), FLW_SECRET_HASH)) {
+  if (!isValidFlutterwaveWebhookSignature(req.get("verif-hash"), FLW_SECRET_HASH)) {
     return res.status(401).end();
   }
 

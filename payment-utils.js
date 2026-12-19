@@ -1,3 +1,5 @@
+const crypto = require("crypto");
+
 /** Validate an integer NGN amount for wallet funding. */
 function isWholeNairaAmount(value, { min = 100, max = 1000000 } = {}) {
   if (value === null || value === undefined || typeof value === "boolean" || String(value).trim() === "") {
@@ -5,6 +7,15 @@ function isWholeNairaAmount(value, { min = 100, max = 1000000 } = {}) {
   }
   const amount = Number(value);
   return Number.isSafeInteger(amount) && amount >= min && amount <= max;
+}
+
+/** Constant-time comparison for Flutterwave's verif-hash webhook header. */
+function isValidFlutterwaveWebhookSignature(received, expected) {
+  if (typeof received !== "string" || typeof expected !== "string" || !expected) return false;
+  const receivedBytes = Buffer.from(received, "utf8");
+  const expectedBytes = Buffer.from(expected, "utf8");
+  return receivedBytes.length === expectedBytes.length &&
+    crypto.timingSafeEqual(receivedBytes, expectedBytes);
 }
 
 /** A successful provider transaction must have occurred before the intent expired. */
@@ -71,6 +82,7 @@ function validateFlutterwaveTransaction(transaction, intent, requestedTransactio
 
 module.exports = {
   isWholeNairaAmount,
+  isValidFlutterwaveWebhookSignature,
   paymentOccurredWithinIntentWindow,
   isSameFundingCredit,
   validateFlutterwaveTransaction,

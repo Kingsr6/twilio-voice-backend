@@ -673,8 +673,12 @@ async function fetchFlutterwaveTransactionByReference(txRef) {
   });
   const payload = await response.json().catch(() => null);
   if (!response.ok || payload?.status !== "success") {
+    const providerMessage = String(payload?.message || "").toLowerCase();
+    const notFound = response.status === 404 ||
+      (response.status === 400 && /not found|no transaction|invalid reference/.test(providerMessage));
     const error = new Error("Flutterwave reference verification is temporarily unavailable.");
-    error.statusCode = response.status === 404 ? 404 : (response.status >= 500 ? 502 : 400); throw error;
+    error.statusCode = notFound ? 404 : (response.status >= 500 ? 502 : 400);
+    throw error;
   }
   return payload.data;
 }
@@ -689,6 +693,11 @@ async function reconcilePendingFlutterwavePayments({ limit = 50 } = {}) {
     const lockResult = await lockClient.query("SELECT pg_try_advisory_lock($1) AS locked", [72190619]);
     lockHeld = lockResult.rows[0]?.locked === true;
     if (!lockHeld) return { ...summary, skipped: true, reason: "reconciliation_already_running" };
+    // Expire the checkout window, but keep expired intents eligible for provider
+    // verification so a payment made before expiry can still be recovered.
+    await pool.query(
+      "UPDATE payment_intents SET status = 'expired', last_reconciled_at = NULL, last_reconciliation_error = NULL WHERE status = 'pending' AND expires_at <= NOW()"
+    );
     const intents = await pool.query(
       "SELECT id, user_id, tx_ref, status, expires_at FROM payment_intents WHERE status IN ('pending', 'expired') AND created_at >= NOW() - INTERVAL '48 hours' AND (last_reconciled_at IS NULL OR last_reconciled_at < NOW() - INTERVAL '5 minutes') ORDER BY created_at ASC LIMIT $1",
       [safeLimit]
@@ -697,8 +706,7 @@ async function reconcilePendingFlutterwavePayments({ limit = 50 } = {}) {
     for (const intent of intents.rows) {
       try {
         const transaction = await fetchFlutterwaveTransactionByReference(intent.tx_ref);
-        if (!transaction || transaction.status !== "successful") {
-          const updated = await pool.query(
+        if (!transaction || transaction.status !== "successful") {          const updated = await pool.query(
             "UPDATE payment_intents SET status = CASE WHEN status = 'pending' AND expires_at <= NOW() THEN 'expired' ELSE status END, reconciliation_attempts = reconciliation_attempts + 1, last_reconciled_at = NOW(), last_reconciliation_error = NULL WHERE id = $1 AND status IN ('pending', 'expired') RETURNING status",
             [intent.id]
           );
@@ -718,10 +726,11 @@ async function reconcilePendingFlutterwavePayments({ limit = 50 } = {}) {
         } else if (result.reviewRequired) {
           summary.reviewRequired += 1;
         } else {
-          summary.errors += 1;
+          if (Number(result.statusCode) >= 500) summary.errors += 1;
+          else summary.reviewRequired += 1;
           await pool.query(
-            "UPDATE payment_intents SET reconciliation_attempts = reconciliation_attempts + 1, last_reconciled_at = NOW(), last_reconciliation_error = $2 WHERE id = $1 AND status IN ('pending', 'expired')",
-            [intent.id, String(result.error || "verification_mismatch").slice(0, 240)]
+            "UPDATE payment_intents SET status = CASE WHEN $3 THEN 'review_required' ELSE status END, reconciliation_attempts = reconciliation_attempts + 1, last_reconciled_at = NOW(), last_reconciliation_error = $2 WHERE id = $1 AND status IN ('pending', 'expired')",
+            [intent.id, String(result.error || "verification_mismatch").slice(0, 240), Number(result.statusCode) < 500]
           );
         }
       } catch (error) {
@@ -1397,8 +1406,7 @@ async function chargeCallSessionFromTwilio({ parentCallSid, dialCallSid, dialSta
            ), 0)`,
         [cost, session.user_id, parentCallSid]
       );
-      if (deduct.rowCount !== 1) {
-        await client.query(
+      if (deduct.rowCount !== 1) {        await client.query(
           `UPDATE call_billing_sessions
            SET status = 'billing_review', duration_seconds = $2,
                billed_minutes = $3, amount = $4, provider_call_id = $5,
@@ -2097,8 +2105,7 @@ router.get(
               + COALESCE(c.amount, 0)
               - COALESCE(ch.amount, 0)
               + COALESCE(a.amount, 0))) > 0.01
-              OR (w.user_id IS NULL AND
-                (COALESCE(m.migrated_pg_balance, 0)
+              OR (w.user_id IS NULL AND                (COALESCE(m.migrated_pg_balance, 0)
                  + COALESCE(c.amount, 0)
                  - COALESCE(ch.amount, 0)
                  + COALESCE(a.amount, 0)) > 0.01)
@@ -2797,8 +2804,7 @@ router.post(
                 FROM wallets
                 WHERE user_id = $1
               `,
-              [user.id]
-            );
+              [user.id]            );
 
           const existingBalance =
             walletResult.rows.length

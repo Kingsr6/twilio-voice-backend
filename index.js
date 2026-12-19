@@ -75,6 +75,7 @@ const TWILIO_CALLER_ID = envValue("TWILIO_CALLER_ID");
 const TWILIO_AUTH_TOKEN = envValue("TWILIO_AUTH_TOKEN");
 const BASE44_APP_ID = envValue("BASE44_APP_ID");
 const DATABASE_URL = envValue("DATABASE_URL");
+const FLW_SECRET_HASH = envValue("FLW_SECRET_HASH");
 
 // Internal-call authorization directory. Entries are populated only after
 // /token validates a real Base44 session; Twilio webhooks can then authorize
@@ -796,6 +797,47 @@ app.get("/voice/health", async (req, res) => {
     problem,
     credentials_verified: credentialsVerified,
   });
+});
+
+// Flutterwave webhook: authenticate the provider's verif-hash header before
+// re-verifying the transaction with Flutterwave's API. Never trust webhook
+// payload amounts, references, or customer IDs as credit authority.
+function safeSecretHashMatch(received, expected) {
+  if (typeof received !== "string" || !expected) return false;
+  const left = Buffer.from(received, "utf8");
+  const right = Buffer.from(expected, "utf8");
+  return left.length === right.length && require("crypto").timingSafeEqual(left, right);
+}
+
+app.post("/webhooks/flutterwave", async (req, res) => {
+  if (!FLW_SECRET_HASH) {
+    return res.status(503).json({ error: "Flutterwave webhook secret hash is not configured." });
+  }
+  if (!safeSecretHashMatch(req.get("verif-hash"), FLW_SECRET_HASH)) {
+    return res.status(401).end();
+  }
+
+  const event = String(req.body?.event || "");
+  const transactionId = req.body?.data?.id;
+  if (event !== "charge.completed" || !/^[1-9]\\d*$/.test(String(transactionId || ""))) {
+    return res.status(200).end();
+  }
+
+  try {
+    const result = await walletRouter.processFlutterwaveWebhook(String(transactionId));
+    if (result?.reviewRequired || (result && result.ok === false)) {
+      console.warn("[flutterwave/webhook] Verified event requires review:", result.error || result.reason || "not_credited");
+    } else if (result?.credited) {
+      console.log("[flutterwave/webhook] Verified wallet credit processed:", result.idempotent ? "idempotent" : "credited");
+    }
+    // Acknowledge authenticated but non-creditable events; retries cannot fix
+    // an amount/reference/ownership mismatch and must not trigger a second credit.
+    return res.status(200).end();
+  } catch (error) {
+    console.error("[flutterwave/webhook] Processing failed:", error.statusCode || "provider_error");
+    // A 5xx asks Flutterwave to retry transient provider/database failures.
+    return res.status(Number(error.statusCode) >= 500 ? 500 : 200).end();
+  }
 });
 
 app.use(walletRouter);

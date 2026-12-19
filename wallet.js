@@ -657,7 +657,7 @@ async function fetchFlutterwaveTransactionById(transactionId) {
   const payload = await response.json().catch(() => null);
   if (!response.ok || payload?.status !== "success") {
     const error = new Error("Flutterwave transaction verification is temporarily unavailable.");
-    error.statusCode = response.status >= 500 ? 502 : 400; throw error;
+    error.statusCode = response.status >= 500 || response.status === 429 ? 502 : 400; throw error;
   }
   return payload.data;
 }
@@ -677,7 +677,7 @@ async function fetchFlutterwaveTransactionByReference(txRef) {
     const notFound = response.status === 404 ||
       (response.status === 400 && /not found|no transaction|invalid reference/.test(providerMessage));
     const error = new Error("Flutterwave reference verification is temporarily unavailable.");
-    error.statusCode = notFound ? 404 : (response.status >= 500 ? 502 : 400);
+    error.statusCode = notFound ? 404 : (response.status >= 500 || response.status === 429 ? 502 : 400);
     throw error;
   }
   return payload.data;

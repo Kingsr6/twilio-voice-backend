@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   isWholeNairaAmount,
+  isValidFlutterwaveWebhookSignature,
   paymentOccurredWithinIntentWindow,
   isSameFundingCredit,
   validateFlutterwaveTransaction,
@@ -22,6 +23,14 @@ const validTransaction = {
   flw_ref: "FLW_TEST_REF",
   created_at: "2026-12-19T10:15:00.000Z",
 };
+
+test("accepts only the exact configured Flutterwave webhook secret hash", () => {
+  assert.equal(isValidFlutterwaveWebhookSignature("test-secret-hash", "test-secret-hash"), true);
+  assert.equal(isValidFlutterwaveWebhookSignature("wrong-secret-hash", "test-secret-hash"), false);
+  assert.equal(isValidFlutterwaveWebhookSignature("", "test-secret-hash"), false);
+  assert.equal(isValidFlutterwaveWebhookSignature("test-secret-hash", ""), false);
+  assert.equal(isValidFlutterwaveWebhookSignature(undefined, "test-secret-hash"), false);
+});
 
 test("accepts valid whole-naira wallet funding amounts", () => {
   for (const amount of [100, 150, 1000000, "500"]) assert.equal(isWholeNairaAmount(amount), true);

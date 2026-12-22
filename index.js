@@ -23,6 +23,7 @@ app.use(cors({
   origin(origin, callback) {
     // Non-browser requests (including Twilio webhooks) do not send Origin.
     if (!origin || allowedOrigins.has(origin)) return callback(null, true);
+    console.warn("[cors] rejected origin:", JSON.stringify(origin));
     return callback(new Error("Origin not allowed by CORS"));
   },
   methods: ["GET", "POST", "OPTIONS"],

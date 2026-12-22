@@ -774,23 +774,19 @@ router.get("/private/signals/:callId", async (req, res) => {
   }
 });
 
-const iceCredentialLimits = new Map();
+const iceCredentialsRateLimit = createPostgresRateLimiter({
+  pool,
+  namespace: "private-ice-credentials",
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  key: (req) => req.authUserId || req.ip || "unknown",
+  message: "Too many ICE credential requests. Try again later.",
+});
 
-router.get("/private/ice-servers", async (req, res) => {
+router.get("/private/ice-servers", iceCredentialsRateLimit, async (req, res) => {
   if (!requireActiveAccount(req, res)) return;
   if (!isTurnRelayEnabled(process.env.PRIVATE_TURN_ENABLED)) {
     return res.status(503).json({ error: "TURN relay is disabled until explicitly enabled for this environment." });
-  }
-  const now = Date.now();
-  const key = String(req.authUserId || req.ip || "unknown");
-  let bucket = iceCredentialLimits.get(key);
-  if (!bucket || now >= bucket.resetAt) {
-    bucket = { count: 0, resetAt: now + 15 * 60 * 1000 };
-    iceCredentialLimits.set(key, bucket);
-  }
-  bucket.count += 1;
-  if (bucket.count > 15) {
-    return res.status(429).json({ error: "Too many ICE credential requests. Try again later." });
   }
 
   const accountSid = String(process.env.TWILIO_ACCOUNT_SID || "").trim();

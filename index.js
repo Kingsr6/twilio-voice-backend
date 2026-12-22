@@ -778,6 +778,63 @@ app.get("/voice/health", async (req, res) => {
   });
 });
 
+// Authenticated, secret-free diagnostics for the GlobalCaller admin console.
+app.get("/admin/system-health", walletRouter.authMiddleware, async (req, res) => {
+  if (req.authUser?.role !== "admin") {
+    return res.status(403).json({ error: "Admin access required." });
+  }
+
+  const checks = {
+    database: false,
+    voice: Boolean(
+      TWILIO_ACCOUNT_SID &&
+      TWILIO_API_KEY &&
+      TWILIO_API_SECRET &&
+      TWILIO_TWIML_APP_SID &&
+      TWILIO_AUTH_TOKEN
+    ),
+    voiceIdentityDirectory: false,
+    payments: Boolean(envValue("FLW_SECRET_KEY") && envValue("FLW_SECRET_HASH")),
+    privateCalling: false,
+  };
+
+  try {
+    await identityPool.query("SELECT 1");
+    await walletRouter.ensureReady();
+    checks.voiceIdentityDirectory = Boolean(await voiceIdentitySchemaReady);
+    checks.privateCalling = Boolean(await privateRouter.ensureReady());
+    checks.database = true;
+  } catch (error) {
+    console.error("[admin/system-health] Dependency check failed:", error.message || error);
+  }
+
+  const ready =
+    checks.database &&
+    checks.voice &&
+    checks.voiceIdentityDirectory &&
+    checks.privateCalling &&
+    checks.payments;
+
+  const memory = process.memoryUsage();
+  const megabytes = (bytes) => Math.round((bytes / 1024 / 1024) * 10) / 10;
+
+  return res.status(200).json({
+    status: ready ? "ready" : "attention_required",
+    checks,
+    runtime: {
+      uptimeSeconds: Math.floor(process.uptime()),
+      nodeVersion: process.version,
+      memoryMb: {
+        rss: megabytes(memory.rss),
+        heapUsed: megabytes(memory.heapUsed),
+        heapTotal: megabytes(memory.heapTotal),
+      },
+    },
+    revision: String(process.env.RENDER_GIT_COMMIT || process.env.RENDER_GIT_COMMIT_SHA || "unknown"),
+    checkedAt: new Date().toISOString(),
+  });
+});
+
 // Flutterwave webhook: authenticate the provider's verif-hash header before
 // re-verifying the transaction with Flutterwave's API. Never trust webhook
 // payload amounts, references, or customer IDs as credit authority.

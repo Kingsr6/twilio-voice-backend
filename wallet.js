@@ -1975,6 +1975,113 @@ router.get(
 );
 
 router.get(
+  "/wallet/admin/users",
+  async (req, res) => {
+    if (req.authUser?.role !== "admin") {
+      return res.status(403).json({ error: "Admin access required." });
+    }
+
+    const rawLimit = Number.parseInt(req.query.limit, 10);
+    const limit = Number.isInteger(rawLimit) ? Math.min(100, Math.max(10, rawLimit)) : 25;
+    const search = String(req.query.search || "").trim().slice(0, 80);
+    let cursor = null;
+    if (req.query.cursor) {
+      try {
+        const decoded = Buffer.from(String(req.query.cursor), "base64url").toString("utf8");
+        cursor = JSON.parse(decoded);
+        if (!cursor || typeof cursor.createdDate !== "string" || typeof cursor.id !== "string") {
+          throw new Error("Invalid cursor shape");
+        }
+        if (Number.isNaN(Date.parse(cursor.createdDate)) || !cursor.id || cursor.id.length > 160) {
+          throw new Error("Invalid cursor values");
+        }
+      } catch {
+        return res.status(400).json({ error: "Invalid pagination cursor." });
+      }
+    }
+
+    try {
+      const conditions = [];
+      if (cursor) {
+        conditions.push({
+          $or: [
+            { created_date: { $lt: cursor.createdDate } },
+            { created_date: cursor.createdDate, id: { $lt: cursor.id } },
+          ],
+        });
+      }
+      if (search) {
+        const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\router.get(
+  "/wallet/admin/revenue",");
+        conditions.push({
+          $or: [
+            { full_name: { $regex: escaped } },
+            { email: { $regex: escaped } },
+            { id: { $regex: escaped } },
+          ],
+        });
+      }
+      const query = conditions.length ? { $and: conditions } : {};
+      const page = await req.base44Client.entities.User.filter(query, {
+        sort: "-created_date,-id",
+        limit: limit + 1,
+      });
+      const users = Array.isArray(page?.items) ? page.items : [];
+      const hasMore = users.length > limit;
+      const visibleUsers = hasMore ? users.slice(0, limit) : users;
+      const userIds = visibleUsers.map((user) => user.id).filter(Boolean);
+
+      const [wallets, identities] = userIds.length
+        ? await Promise.all([
+            pool.query(
+              "SELECT user_id,balance FROM wallets WHERE user_id=ANY($1::text[])",
+              [userIds]
+            ),
+            pool.query(
+              "SELECT i.user_id,i.gc_id,i.status, " +
+              "COUNT(d.device_id)::integer AS device_count, " +
+              "COUNT(d.device_id) FILTER (WHERE d.status='active')::integer AS active_device_count " +
+              "FROM private_identities i LEFT JOIN private_devices d ON d.user_id=i.user_id " +
+              "WHERE i.user_id=ANY($1::text[]) GROUP BY i.user_id,i.gc_id,i.status",
+              [userIds]
+            ),
+          ])
+        : [{ rows: [] }, { rows: [] }];
+
+      const balanceByUser = new Map(wallets.rows.map((row) => [row.user_id, Number(row.balance || 0)]));
+      const identityByUser = new Map(identities.rows.map((row) => [row.user_id, row]));
+      const last = visibleUsers[visibleUsers.length - 1];
+      const nextCursor = hasMore && last?.created_date && last?.id
+        ? Buffer.from(JSON.stringify({ createdDate: last.created_date, id: last.id })).toString("base64url")
+        : null;
+
+      return res.json({
+        users: visibleUsers.map((user) => {
+          const identity = identityByUser.get(user.id);
+          return {
+            id: user.id,
+            fullName: user.full_name || "",
+            email: user.email || "",
+            role: user.role || "user",
+            createdAt: user.created_date || null,
+            globalCallNumber: user.globalcall_number || identity?.gc_id || "",
+            privateIdentityStatus: identity?.status || "not_registered",
+            deviceCount: Number(identity?.device_count || 0),
+            activeDeviceCount: Number(identity?.active_device_count || 0),
+            walletBalance: balanceByUser.get(user.id) || 0,
+          };
+        }),
+        pagination: { limit, hasMore, nextCursor },
+        search,
+      });
+    } catch (error) {
+      console.error("[wallet/admin/users] Error:", error.message || error);
+      return res.status(500).json({ error: "Could not load the administrator user directory." });
+    }
+  }
+);
+
+router.get(
   "/wallet/admin/revenue",
   async (req, res) => {
     if (req.authUser?.role !== "admin") {

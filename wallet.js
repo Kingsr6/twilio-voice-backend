@@ -195,6 +195,24 @@ async function initSchema() {
       created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
+    CREATE TABLE IF NOT EXISTS admin_activity_audit (
+      id BIGSERIAL PRIMARY KEY,
+      actor_user_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      resource_type TEXT NOT NULL,
+      resource_id TEXT,
+      target_user_id TEXT,
+      details JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_admin_activity_audit_created
+      ON admin_activity_audit(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_admin_activity_audit_actor_created
+      ON admin_activity_audit(actor_user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_admin_activity_audit_action_created
+      ON admin_activity_audit(action, created_at DESC);
+
     CREATE TABLE IF NOT EXISTS wallet_adjustments (
       id              TEXT PRIMARY KEY,
       adjustment_ref  TEXT NOT NULL UNIQUE,
@@ -230,6 +248,28 @@ async function initSchema() {
   `);
 
   console.log("[wallet] PostgreSQL schema ready");
+}
+
+async function recordAdminActivity(
+  db,
+  { actorUserId, action, resourceType, resourceId = null, targetUserId = null, details = {} }
+) {
+  if (!actorUserId || !action || !resourceType) {
+    throw new Error("Admin audit event is missing required fields.");
+  }
+  await db.query(
+    `INSERT INTO admin_activity_audit
+       (actor_user_id, action, resource_type, resource_id, target_user_id, details)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb)`,
+    [
+      String(actorUserId),
+      String(action).slice(0, 100),
+      String(resourceType).slice(0, 100),
+      resourceId === null ? null : String(resourceId).slice(0, 160),
+      targetUserId === null ? null : String(targetUserId).slice(0, 160),
+      JSON.stringify(details && typeof details === "object" ? details : {}),
+    ]
+  );
 }
 
 const schemaReady = initSchema().catch((error) => {
@@ -2204,6 +2244,18 @@ router.post(
           summary,
         });
       }
+      await recordAdminActivity(pool, {
+        actorUserId: req.authUserId,
+        action: "payment.reconciliation.triggered",
+        resourceType: "payment_reconciliation",
+        details: {
+          limit,
+          scanned: Number(summary.scanned || 0),
+          credited: Number(summary.credited || 0),
+          reviewRequired: Number(summary.review_required || summary.reviewRequired || 0),
+          errors: Number(summary.errors || 0),
+        },
+      });
       return res.json({
         triggered: true,
         summary,
@@ -2461,6 +2513,14 @@ router.post(
           "UPDATE wallets SET balance = $1, updated_at = NOW() WHERE user_id = $2",
           [newBalance, userId]
         );
+        await recordAdminActivity(client, {
+          actorUserId: req.authUserId,
+          action: "wallet.adjustment.created",
+          resourceType: "wallet_adjustment",
+          resourceId: adjustmentRef,
+          targetUserId: userId,
+          details: { amount, currency: "NGN", reason, balanceAfter: newBalance },
+        });
         await client.query("COMMIT");
 
         return res.json({
@@ -2574,6 +2634,67 @@ router.get(
     } catch (error) {
       console.error("[wallet/admin/call-sessions] Error:", error.message || error);
       return res.status(500).json({ error: "Could not load server-side call sessions." });
+    }
+  }
+);
+
+// ============================================================
+// GET /wallet/admin/audit
+// Append-only administrator activity history; secrets and payment payloads
+// are deliberately excluded from event details.
+// ============================================================
+
+router.get(
+  "/wallet/admin/audit",
+  async (req, res) => {
+    if (req.authUser?.role !== "admin") {
+      return res.status(403).json({ error: "Admin access required." });
+    }
+    const parsedLimit = Number.parseInt(req.query.limit, 10);
+    const limit = Number.isInteger(parsedLimit) ? Math.min(100, Math.max(1, parsedLimit)) : 50;
+    const parsedPage = Number.parseInt(req.query.page, 10);
+    const page = Number.isInteger(parsedPage) ? Math.max(1, Math.min(100000, parsedPage)) : 1;
+    const offset = (page - 1) * limit;
+    const action = String(req.query.action || "").trim().slice(0, 100) || null;
+    const actor = String(req.query.actor || "").trim().slice(0, 160) || null;
+    try {
+      const [rows, count] = await Promise.all([
+        pool.query(
+          `SELECT id, actor_user_id, action, resource_type, resource_id,
+                  target_user_id, details, created_at
+           FROM admin_activity_audit
+           WHERE ($1::text IS NULL OR action = $1)
+             AND ($2::text IS NULL OR actor_user_id = $2)
+           ORDER BY created_at DESC, id DESC
+           LIMIT $3 OFFSET $4`,
+          [action, actor, limit, offset]
+        ),
+        pool.query(
+          `SELECT COUNT(*)::integer AS total
+           FROM admin_activity_audit
+           WHERE ($1::text IS NULL OR action = $1)
+             AND ($2::text IS NULL OR actor_user_id = $2)`,
+          [action, actor]
+        ),
+      ]);
+      const total = Number(count.rows[0]?.total || 0);
+      return res.json({
+        page, limit, total, totalPages: Math.ceil(total / limit),
+        events: rows.rows.map((row) => ({
+          id: row.id,
+          actorUserId: row.actor_user_id,
+          action: row.action,
+          resourceType: row.resource_type,
+          resourceId: row.resource_id,
+          targetUserId: row.target_user_id,
+          details: row.details || {},
+          createdAt: row.created_at,
+        })),
+        readOnly: true,
+      });
+    } catch (error) {
+      console.error("[wallet/admin/audit] Error:", error.message || error);
+      return res.status(500).json({ error: "Could not load administrator activity history." });
     }
   }
 );

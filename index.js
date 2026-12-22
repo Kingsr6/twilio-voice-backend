@@ -4,6 +4,7 @@ const twilio = require("twilio");
 const { Pool } = require("pg");
 const walletRouter = require("./wallet");
 const privateRouter = require("./private");
+const { createPostgresRateLimiter } = require("./rate-limiter");
 const { normalizeNigerianNumber } = require("./billing-utils");
 const { isVoiceIdentityPairAllowed } = require("./voice-utils");
 const { isValidFlutterwaveWebhookSignature } = require("./payment-utils");
@@ -110,40 +111,15 @@ const voiceIdentitySchemaReady = identityPool.query(`
   return false;
 });
 
-// Small per-instance fixed-window limiter. Render currently runs one instance;
-// use a shared store before scaling to multiple instances.
-function createRateLimiter({ windowMs, max, key = (req) => req.ip, message }) {
-  const buckets = new Map();
-  return (req, res, next) => {
-    const now = Date.now();
-    const bucketKey = String(key(req) || "unknown");
-    let bucket = buckets.get(bucketKey);
-    if (!bucket || now >= bucket.resetAt) {
-      bucket = { count: 0, resetAt: now + windowMs };
-      buckets.set(bucketKey, bucket);
-    }
-    bucket.count += 1;
-    res.set("RateLimit-Limit", String(max));
-    res.set("RateLimit-Remaining", String(Math.max(0, max - bucket.count)));
-    res.set("RateLimit-Reset", String(Math.ceil(bucket.resetAt / 1000)));
-    if (bucket.count > max) {
-      res.set("Retry-After", String(Math.max(1, Math.ceil((bucket.resetAt - now) / 1000))));
-      return res.status(429).json({ error: message || "Too many requests. Please try again shortly." });
-    }
-    // Periodically discard expired buckets to bound memory use.
-    if (buckets.size > 5000) {
-      for (const [key, value] of buckets) if (now >= value.resetAt) buckets.delete(key);
-    }
-    return next();
-  };
-}
-
-const tokenRateLimit = createRateLimiter({
+// Shared PostgreSQL-backed rate limiting works consistently across backend instances.
+const tokenRateLimit = createPostgresRateLimiter({
+  pool: walletRouter.dbPool,
+  namespace: "voice-token",
   windowMs: 60 * 1000,
   max: 20,
+  key: (req) => req.ip,
   message: "Too many voice-token requests. Please wait before trying again.",
 });
-
 // ============================================================
 // BASE44 AUTH FOR VOICE TOKEN
 // ============================================================
@@ -690,7 +666,9 @@ app.get("/health/ready", async (req, res) => {
   });
 });
 
-const callHistoryRateLimit = createRateLimiter({
+const callHistoryRateLimit = createPostgresRateLimiter({
+  pool: walletRouter.dbPool,
+  namespace: "call-history",
   windowMs: 60 * 1000,
   max: 60,
   key: (req) => req.authUserId || req.ip,

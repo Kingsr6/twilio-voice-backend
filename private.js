@@ -78,7 +78,7 @@ async function initPrivateSchema() {
     "CHECK (sender_user_id <> recipient_user_id))"
   );
   await pool.query("CREATE INDEX IF NOT EXISTS idx_private_signals_recipient_expiry ON private_call_signals(recipient_user_id,expires_at)");
-  await pool.query("CREATE INDEX IF NOT EXISTS idx_private_signals_call_created ON private_call_signals(call_id,created_at)");
+  await pool.query("CREATE INDEX IF NOT EXISTS idx_private_signals_call_expiry_created ON private_call_signals(call_id,expires_at,created_at)");
   await pool.query("CREATE INDEX IF NOT EXISTS idx_private_signals_expiry ON private_call_signals(expires_at)");
   await pool.query("CREATE SEQUENCE IF NOT EXISTS private_call_signals_id_seq");
   await pool.query("ALTER TABLE private_call_signals ALTER COLUMN id SET DEFAULT nextval('private_call_signals_id_seq')");

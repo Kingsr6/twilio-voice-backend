@@ -126,6 +126,8 @@ async function initSchema() {
     ALTER TABLE payment_intents ALTER COLUMN expires_at SET NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_payment_intents_reconciliation
       ON payment_intents(status, expires_at, last_reconciled_at);
+    CREATE INDEX IF NOT EXISTS idx_payment_intents_created_status
+      ON payment_intents(created_at DESC, status);
 
     ALTER TABLE call_charges
       ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'NGN';
@@ -2158,6 +2160,105 @@ router.get(
       });    } catch (error) {
       console.error("[wallet/admin/reconciliation] Error:", error.message || error);
       return res.status(500).json({ error: "Could not reconcile wallet balances." });
+    }
+  }
+);
+
+// ============================================================
+// GET /wallet/admin/payments
+// Read-only payment operations queue. Provider verification/crediting
+// remains in the existing webhook and reconciliation workflows.
+// ============================================================
+
+router.get(
+  "/wallet/admin/payments",
+  async (req, res) => {
+    if (req.authUser?.role !== "admin") {
+      return res.status(403).json({ error: "Admin access required." });
+    }
+
+    const allowedStatuses = new Set([
+      "pending",
+      "expired",
+      "credited",
+      "review_required",
+    ]);
+    const requestedStatus = String(req.query.status || "").trim().toLowerCase();
+    const status = allowedStatuses.has(requestedStatus) ? requestedStatus : null;
+    const search = String(req.query.q || "").trim().slice(0, 120);
+    const parsedLimit = Number.parseInt(req.query.limit, 10);
+    const limit = Number.isInteger(parsedLimit)
+      ? Math.min(100, Math.max(1, parsedLimit))
+      : 50;
+    const parsedPage = Number.parseInt(req.query.page, 10);
+    const page = Number.isInteger(parsedPage) ? Math.max(1, Math.min(100000, parsedPage)) : 1;
+    const offset = (page - 1) * limit;
+
+    try {
+      const [paymentsResult, countResult, statusTotalsResult] = await Promise.all([
+        pool.query(
+          `SELECT id, user_id, amount, currency, tx_ref, status,
+                  flw_transaction_id, created_at, expires_at, credited_at,
+                  reconciliation_attempts, last_reconciled_at,
+                  last_reconciliation_error
+           FROM payment_intents
+           WHERE ($1::text IS NULL OR status = $1)
+             AND ($2::text IS NULL OR tx_ref ILIKE $2 OR user_id ILIKE $2)
+           ORDER BY created_at DESC, id DESC
+           LIMIT $3 OFFSET $4`,
+          [status, search ? `%${search}%` : null, limit, offset]
+        ),
+        pool.query(
+          `SELECT COUNT(*)::integer AS total
+           FROM payment_intents
+           WHERE ($1::text IS NULL OR status = $1)
+             AND ($2::text IS NULL OR tx_ref ILIKE $2 OR user_id ILIKE $2)`,
+          [status, search ? `%${search}%` : null]
+        ),
+        pool.query(
+          `SELECT status, COUNT(*)::integer AS count,
+                  COALESCE(SUM(amount), 0)::numeric(14,2) AS amount
+           FROM payment_intents
+           GROUP BY status
+           ORDER BY status`
+        ),
+      ]);
+
+      const total = Number(countResult.rows[0]?.total || 0);
+      return res.json({
+        currency: "NGN",
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+        filters: { status: status || "all", query: search || null },
+        statusTotals: statusTotalsResult.rows.map((row) => ({
+          status: row.status,
+          count: Number(row.count || 0),
+          amount: Number(row.amount || 0),
+        })),
+        payments: paymentsResult.rows.map((row) => ({
+          id: row.id,
+          userId: row.user_id,
+          amount: Number(row.amount || 0),
+          currency: row.currency || "NGN",
+          reference: row.tx_ref,
+          status: row.status,
+          provider: "Flutterwave",
+          providerTransactionId: row.flw_transaction_id || null,
+          createdAt: row.created_at,
+          expiresAt: row.expires_at,
+          creditedAt: row.credited_at,
+          reconciliationAttempts: Number(row.reconciliation_attempts || 0),
+          lastReconciledAt: row.last_reconciled_at,
+          lastReconciliationError: row.last_reconciliation_error || null,
+        })),
+        source: "payment_intents",
+        readOnly: true,
+      });
+    } catch (error) {
+      console.error("[wallet/admin/payments] Error:", error.message || error);
+      return res.status(500).json({ error: "Could not load payment operations." });
     }
   }
 );

@@ -646,6 +646,77 @@ router.post("/private/calls/:callId/failed", async (req, res) => {
   }
 });
 
+// Administrator device operations. These routes never expose authentication tokens.
+router.get("/private/admin/users/:userId/devices", async (req, res) => {
+  if (req.authUser?.role !== "admin") {
+    return res.status(403).json({ error: "Admin access required." });
+  }
+  const userId = String(req.params.userId || "").trim();
+  if (!userId || userId.length > 160) {
+    return res.status(400).json({ error: "A valid user ID is required." });
+  }
+  try {
+    const result = await pool.query(
+      "SELECT d.device_id,d.device_type,d.device_name,d.status,d.created_at,d.last_seen_at " +
+      "FROM private_devices d WHERE d.user_id=$1 ORDER BY d.last_seen_at DESC LIMIT 100",
+      [userId]
+    );
+    return res.json({
+      userId,
+      devices: result.rows.map((row) => ({
+        deviceId: row.device_id,
+        deviceType: row.device_type,
+        deviceName: row.device_name,
+        status: row.status,
+        createdAt: row.created_at,
+        lastSeenAt: row.last_seen_at,
+      })),
+    });
+  } catch (error) {
+    console.error("[private/admin/devices] List error:", error.message || error);
+    return res.status(500).json({ error: "Could not load user devices." });
+  }
+});
+
+router.post("/private/admin/users/:userId/devices/:deviceId/revoke", async (req, res) => {
+  if (req.authUser?.role !== "admin") {
+    return res.status(403).json({ error: "Admin access required." });
+  }
+  const userId = String(req.params.userId || "").trim();
+  if (!userId || userId.length > 160) {
+    return res.status(400).json({ revoked: false, error: "A valid user ID is required." });
+  }
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await client.query(
+      "UPDATE private_devices SET status='revoked',last_seen_at=NOW() " +
+      "WHERE device_id=$1 AND user_id=$2 AND status <> 'revoked' RETURNING device_id",
+      [req.params.deviceId, userId]
+    );
+    if (!result.rows.length) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ revoked: false, error: "Active device not found for this user." });
+    }
+    await wallet.recordAdminActivity(client, {
+      actorUserId: req.authUserId,
+      action: "user.device.revoked",
+      resourceType: "private_device",
+      resourceId: result.rows[0].device_id,
+      targetUserId: userId,
+      details: { reason: "administrator_revocation" },
+    });
+    await client.query("COMMIT");
+    return res.json({ revoked: true, deviceId: result.rows[0].device_id, userId });
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    console.error("[private/admin/devices] Revoke error:", error.message || error);
+    return res.status(500).json({ revoked: false, error: "Could not revoke user device." });
+  } finally {
+    client.release();
+  }
+});
+
 router.post("/private/admin/identity-status", async (req, res) => {
   if (req.authUser?.role !== "admin") {
     return res.status(403).json({ error: "Admin access required." });
@@ -689,6 +760,14 @@ router.post("/private/admin/identity-status", async (req, res) => {
           [userId]
         );
       }
+      await wallet.recordAdminActivity(client, {
+        actorUserId: req.authUserId,
+        action: "user.private_identity.status_changed",
+        resourceType: "private_identity",
+        resourceId: gcId,
+        targetUserId: userId,
+        details: { status },
+      });
       await client.query("COMMIT");
       return res.json({ updated: true, userId, status, privateIdentityFound: Boolean(gcId) });
     } catch (error) {

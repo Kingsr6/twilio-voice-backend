@@ -29,11 +29,12 @@ function createPostgresRateLimiter({ pool, namespace, windowMs, max, key, messag
     throw new TypeError("Invalid shared rate-limiter configuration.");
   }
 
+  const schemaReady = ensureRateLimitSchema(pool);
   let cleanupCounter = 0;
 
   return async function postgresRateLimitMiddleware(req, res, next) {
     try {
-      await ensureRateLimitSchema(pool);
+      await schemaReady;
       const rawKey = String(key(req) || "unknown");
       const bucketKey = crypto.createHash("sha256")
         .update(namespace + ":" + rawKey)

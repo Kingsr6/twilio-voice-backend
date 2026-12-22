@@ -647,6 +647,80 @@ router.post("/private/calls/:callId/failed", async (req, res) => {
 });
 
 // Administrator device operations. These routes never expose authentication tokens.
+// Admin-only, read-only private-call operations queue. Signal payloads are never exposed.
+router.get("/private/admin/call-sessions", async (req, res) => {
+  if (req.authUser?.role !== "admin") {
+    return res.status(403).json({ error: "Admin access required." });
+  }
+  const parsedLimit = Number.parseInt(req.query.limit, 10);
+  const limit = Number.isInteger(parsedLimit) ? Math.min(100, Math.max(1, parsedLimit)) : 25;
+  const parsedPage = Number.parseInt(req.query.page, 10);
+  const page = Number.isInteger(parsedPage) ? Math.max(1, Math.min(100000, parsedPage)) : 1;
+  const status = String(req.query.status || "").trim().toLowerCase();
+  const allowedStatuses = new Set(["ringing", "accepted", "rejected", "missed", "ended", "failed"]);
+  const userId = String(req.query.userId || "").trim().slice(0, 160);
+  if (status && !allowedStatuses.has(status)) {
+    return res.status(400).json({ error: "Invalid private-call status filter." });
+  }
+  const offset = (page - 1) * limit;
+  const values = [];
+  const conditions = [];
+  if (status) {
+    values.push(status);
+    conditions.push(`c.status = ${values.length}`);
+  }
+  if (userId) {
+    values.push(userId);
+    conditions.push(`(c.caller_user_id = ${values.length} OR c.receiver_user_id = ${values.length})`);
+  }
+  const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+  try {
+    const queryValues = [...values, limit, offset];
+    const [rows, count] = await Promise.all([
+      pool.query(
+        `SELECT c.call_id, c.caller_user_id, ci.gc_id AS caller_gc_id,
+                c.receiver_user_id, ri.gc_id AS receiver_gc_id,
+                c.status, c.created_at, c.answered_at, c.ended_at,
+                c.duration_seconds, c.ended_by_user_id
+         FROM private_call_sessions c
+         LEFT JOIN private_identities ci ON ci.user_id = c.caller_user_id
+         LEFT JOIN private_identities ri ON ri.user_id = c.receiver_user_id
+         ${where}
+         ORDER BY c.created_at DESC, c.call_id DESC
+         LIMIT ${values.length + 1} OFFSET ${values.length + 2}`,
+        queryValues
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS total
+         FROM private_call_sessions c
+         ${where}`,
+        values
+      ),
+    ]);
+    return res.json({
+      page,
+      limit,
+      total: Number(count.rows[0]?.total || 0),
+      calls: rows.rows.map((row) => ({
+        callId: row.call_id,
+        callerUserId: row.caller_user_id,
+        callerGlobalCallId: row.caller_gc_id,
+        receiverUserId: row.receiver_user_id,
+        receiverGlobalCallId: row.receiver_gc_id,
+        status: row.status,
+        createdAt: row.created_at,
+        answeredAt: row.answered_at,
+        endedAt: row.ended_at,
+        durationSeconds: row.duration_seconds == null ? null : Number(row.duration_seconds),
+        endedByUserId: row.ended_by_user_id,
+      })),
+    });
+  } catch (error) {
+    console.error("[private/admin/call-sessions] Error:", error.message || error);
+    return res.status(500).json({ error: "Could not load private call sessions." });
+  }
+});
+
 router.get("/private/admin/users/:userId/devices", async (req, res) => {
   if (req.authUser?.role !== "admin") {
     return res.status(403).json({ error: "Admin access required." });

@@ -2011,7 +2011,7 @@ router.get(
         });
       }
       if (search) {
-        const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\router.get(
+        const escaped = search.replace(/[.*+?^${}()|[\\]\\\\]/g, (character) => String.fromCharCode(92) + character);
   "/wallet/admin/revenue",");
         conditions.push({
           $or: [

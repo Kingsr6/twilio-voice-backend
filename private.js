@@ -1,6 +1,7 @@
 const express = require("express");
 const wallet = require("./wallet");
 const { isPrivateSignalAllowed, isTurnRelayEnabled } = require("./private-utils");
+const { createPostgresRateLimiter } = require("./rate-limiter");
 
 const router = express.Router();
 const pool = wallet.dbPool;
@@ -97,26 +98,15 @@ const privateSchemaReady = initPrivateSchema()
     return false;
   });
 
-const rateBuckets = new Map();
-router.use((req, res, next) => {
-  const now = Date.now();
-  const key = String(req.authUserId || req.ip || "unknown");
-  let bucket = rateBuckets.get(key);
-  if (!bucket || now >= bucket.resetAt) {
-    bucket = { count: 0, resetAt: now + 60 * 1000 };
-    rateBuckets.set(key, bucket);
-  }
-  bucket.count += 1;
-  if (bucket.count > 180) {
-    return res.status(429).json({ error: "Too many private-calling requests. Try again shortly." });
-  }
-  if (rateBuckets.size > 5000) {
-    for (const [bucketKey, value] of rateBuckets) {
-      if (now >= value.resetAt) rateBuckets.delete(bucketKey);
-    }
-  }
-  return next();
-});
+// Shared counter store keeps per-user limits consistent across backend instances.
+router.use(createPostgresRateLimiter({
+  pool,
+  namespace: "private-calling",
+  windowMs: 60 * 1000,
+  max: 180,
+  key: (req) => req.authUserId || req.ip || "unknown",
+  message: "Too many private-calling requests. Try again shortly.",
+}));
 
 async function expireStaleCalls() {
   await pool.query(

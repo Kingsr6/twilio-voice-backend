@@ -1,5 +1,3 @@
-const { Pool } = require("pg");
-
 function configuredPoolMax() {
   const configured = Number.parseInt(process.env.DATABASE_POOL_MAX || "5", 10);
   if (!Number.isInteger(configured) || configured < 1 || configured > 20) {
@@ -8,8 +6,11 @@ function configuredPoolMax() {
   return configured;
 }
 
-function createConfiguredPool(options = {}) {
-  return new Pool({
+function createConfiguredPool(options = {}, PoolClass) {
+  // Load pg only when constructing a real pool. This keeps configuration
+  // validation independently testable in lightweight CI jobs.
+  const PgPool = PoolClass || require("pg").Pool;
+  return new PgPool({
     ...options,
     max: configuredPoolMax(),
     idleTimeoutMillis: 30_000,

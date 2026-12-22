@@ -1,5 +1,6 @@
 const express = require("express");
-const { Pool } = require("pg");
+const { createConfiguredPool } = require("./db-pool");
+const { createPostgresRateLimiter } = require("./rate-limiter");
 const crypto = require("crypto");
 const {
   normalizeNigerianNumber,
@@ -52,7 +53,7 @@ if (DATABASE_URL && process.env.NODE_ENV === "production") {
   secureDatabaseUrl = parsedDatabaseUrl.toString();
 }
 
-const pool = new Pool({
+const pool = createConfiguredPool({
   connectionString: secureDatabaseUrl,
   ssl: process.env.NODE_ENV === "production"
     ? { rejectUnauthorized: true }
@@ -331,31 +332,18 @@ async function authMiddleware(req, res, next) {
 
 // Per-instance abuse protection. The current Render service runs one instance;
 // move these counters to a shared store before horizontal scaling.
-function createRateLimiter({ windowMs, max, key = (req) => req.ip, message }) {
-  const buckets = new Map();
-  return (req, res, next) => {
-    const now = Date.now();
-    const bucketKey = String(key(req) || "unknown");
-    let bucket = buckets.get(bucketKey);
-    if (!bucket || now >= bucket.resetAt) {
-      bucket = { count: 0, resetAt: now + windowMs };
-      buckets.set(bucketKey, bucket);
-    }
-    bucket.count += 1;
-    res.set("RateLimit-Limit", String(max));
-    res.set("RateLimit-Remaining", String(Math.max(0, max - bucket.count)));
-    res.set("RateLimit-Reset", String(Math.ceil(bucket.resetAt / 1000)));
-    if (bucket.count > max) {
-      res.set("Retry-After", String(Math.max(1, Math.ceil((bucket.resetAt - now) / 1000))));
-      return res.status(429).json({ error: message || "Too many requests. Please try again shortly." });
-    }
-    if (buckets.size > 5000) {
-      for (const [key, value] of buckets) if (now >= value.resetAt) buckets.delete(key);
-    }
-    return next();
-  };
+// All wallet abuse limits use the shared PostgreSQL counter store so limits
+// remain consistent across backend instances and process restarts.
+let walletRateLimiterSequence = 0;
+function createRateLimiter(options) {
+  walletRateLimiterSequence += 1;
+  return createPostgresRateLimiter({
+    pool,
+    namespace: `wallet-${walletRateLimiterSequence}`,
+    key: (req) => req.ip,
+    ...options,
+  });
 }
-
 // Apply an IP limit before Base44 auth so invalid-token floods are bounded too.
 router.use(createRateLimiter({ windowMs: 60 * 1000, max: 120 }));
 

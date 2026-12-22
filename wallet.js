@@ -2011,8 +2011,8 @@ router.get(
         });
       }
       if (search) {
-        const escaped = search.replace(/[.*+?^${}()|[\\]\\\\]/g, (character) => String.fromCharCode(92) + character);
-  "/wallet/admin/revenue",");
+        const regexSpecials = new Set([".", "*", "+", "?", "^", "$", "{", "}", "(", ")", "|", "[", "]", String.fromCharCode(92)]);
+        const escaped = Array.from(search, (character) => regexSpecials.has(character) ? String.fromCharCode(92) + character : character).join("");
         conditions.push({
           $or: [
             { full_name: { $regex: escaped } },

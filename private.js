@@ -526,7 +526,7 @@ router.post("/private/calls", async (req, res) => {
 
 router.get("/private/calls", async (req, res) => {
   if (!requireActiveAccount(req, res)) return;
-  await expireStaleCalls().catch(() => {});
+  expireStaleCalls().catch((error) => console.error("[private/calls] Stale-call cleanup failed:", error.message || error));
   const incomingOnly = String(req.query.incoming || "") === "1";
   const parsedLimit = Number.parseInt(req.query.limit, 10);
   const limit = Number.isInteger(parsedLimit) ? Math.min(100, Math.max(1, parsedLimit)) : 50;
@@ -720,7 +720,7 @@ router.post("/private/signals", async (req, res) => {
     return res.status(400).json({ error: "Signal payload must be a JSON object under 16 KB." });
   }
 
-  await expireStaleCalls().catch(() => {});
+  expireStaleCalls().catch((error) => console.error("[private/signals] Stale-call cleanup failed:", error.message || error));
   let client;
   try {
     client = await pool.connect();

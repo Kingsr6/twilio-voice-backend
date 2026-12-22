@@ -2001,27 +2001,28 @@ router.get(
     }
 
     try {
-      const conditions = [];
-      if (cursor) {
-        conditions.push({
-          $or: [
+      const cursorConditions = cursor
+        ? [
             { created_date: { $lt: cursor.createdDate } },
             { created_date: cursor.createdDate, id: { $lt: cursor.id } },
-          ],
-        });
-      }
+          ]
+        : [{}];
+      let searchConditions = [{}];
       if (search) {
         const regexSpecials = new Set([".", "*", "+", "?", "^", "$", "{", "}", "(", ")", "|", "[", "]", String.fromCharCode(92)]);
         const escaped = Array.from(search, (character) => regexSpecials.has(character) ? String.fromCharCode(92) + character : character).join("");
-        conditions.push({
-          $or: [
-            { full_name: { $regex: escaped } },
-            { email: { $regex: escaped } },
-            { id: { $regex: escaped } },
-          ],
-        });
+        searchConditions = [
+          { full_name: { $regex: escaped } },
+          { email: { $regex: escaped } },
+        ];
       }
-      const query = conditions.length ? { $and: conditions } : {};
+      const combinedConditions = [];
+      for (const cursorCondition of cursorConditions) {
+        for (const searchCondition of searchConditions) {
+          combinedConditions.push({ ...cursorCondition, ...searchCondition });
+        }
+      }
+      const query = combinedConditions.length === 1 ? combinedConditions[0] : { $or: combinedConditions };
       const page = await req.base44Client.entities.User.filter(query, {
         sort: "-created_date,-id",
         limit: limit + 1,

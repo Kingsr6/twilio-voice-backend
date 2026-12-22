@@ -2248,6 +2248,47 @@ router.get("/wallet/admin/analytics", async (req, res) => {
         newPrivateIdentities: Number(u.new_private_identities || 0),
       });
     }
+    let registeredUsers = null;
+    let newRegisteredUsersInPeriod = null;
+    let registeredUsersReason = null;
+    try {
+      if (!BASE44_APP_ID || !req.headers.authorization) {
+        throw new Error("Base44 user-count credentials are unavailable.");
+      }
+      const countUsers = async (createdAfter) => {
+        const url = new URL(
+          `https://base44.app/api/apps/${encodeURIComponent(BASE44_APP_ID)}/entities/User/count`
+        );
+        if (createdAfter) url.searchParams.set("created_after", createdAfter);
+        const response = await fetch(url, {
+          method: "GET",
+          headers: {
+            Authorization: req.headers.authorization,
+            "X-App-Id": BASE44_APP_ID,
+            Accept: "application/json",
+          },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!response.ok) {
+          throw new Error(`Base44 user-count API returned HTTP ${response.status}.`);
+        }
+        const payload = await response.json();
+        if (!Number.isInteger(payload?.count) || payload.count < 0) {
+          throw new Error("Base44 user-count API returned an invalid count.");
+        }
+        return payload.count;
+      };
+      const [allUsers, periodUsers] = await Promise.all([
+        countUsers(null),
+        countUsers(`${daily[0].date}T00:00:00.000Z`),
+      ]);
+      registeredUsers = allUsers;
+      newRegisteredUsersInPeriod = periodUsers;
+    } catch (error) {
+      registeredUsersReason = "The Base44 User count API could not return a count visible to this administrator.";
+      console.warn("[wallet/admin/analytics] User counts unavailable:", error.message || error);
+    }
+
     const sum = (field) => daily.reduce((total, item) => total + Number(item[field] || 0), 0);
     return res.json({
       periodDays: days,
@@ -2269,12 +2310,13 @@ router.get("/wallet/admin/analytics", async (req, res) => {
         newPrivateIdentities: sum("newPrivateIdentities"),
       },
       userGrowth: {
-        registeredUsers: null,
-        registeredUsersAvailable: false,
-        reason: "The Base44 built-in User entity does not support count, aggregate, or cursor pagination through its SDK.",
+        registeredUsers,
+        registeredUsersAvailable: registeredUsers !== null,
+        newRegisteredUsersInPeriod,
+        registeredUsersReason,
         totalPrivateIdentities: Number(identityTotal.rows[0]?.total || 0),
         newPrivateIdentitiesInPeriod: sum("newPrivateIdentities"),
-        note: "Private identities are a subset of accounts, not total registered users.",
+        note: "Base44 counts only users visible to this authenticated administrator and may exclude platform-managed accounts. Private identities are a subset of accounts, not total registered users.",
       },
       daily,
       sources: {

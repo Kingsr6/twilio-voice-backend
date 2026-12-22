@@ -1,7 +1,7 @@
 const express = require("express");
 const cors = require("cors");
 const twilio = require("twilio");
-const { Pool } = require("pg");
+const { createConfiguredPool } = require("./db-pool");
 const walletRouter = require("./wallet");
 const privateRouter = require("./private");
 const { createPostgresRateLimiter } = require("./rate-limiter");
@@ -88,7 +88,7 @@ if (DATABASE_URL && process.env.NODE_ENV === "production") {
   parsedDatabaseUrl.searchParams.set("sslmode", "verify-full");
   secureDatabaseUrl = parsedDatabaseUrl.toString();
 }
-const identityPool = new Pool({
+const identityPool = createConfiguredPool({
   connectionString: secureDatabaseUrl,
   ssl: process.env.NODE_ENV === "production"
     ? { rejectUnauthorized: true }

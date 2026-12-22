@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "check": "node --check rate-limiter.js && node --check index.js && node --check wallet.js && node --check private.js && node --check billing-utils.js && node --check payment-utils.js && node --check private-utils.js && node --check voice-utils.js && node --check test/billing-utils.test.js && node --check test/payment-utils.test.js && node --check test/private-utils.test.js && node --check test/voice-utils.test.js && node --check scripts/reconcile-flutterwave.js",
+    "check": "node --check rate-limiter.js && node --check index.js && node --check wallet.js && node --check private.js && node --check billing-utils.js && node --check payment-utils.js && node --check private-utils.js && node --check voice-utils.js && node --check test/rate-limiter.test.js && node --check test/billing-utils.test.js && node --check test/payment-utils.test.js && node --check test/private-utils.test.js && node --check test/voice-utils.test.js && node --check scripts/reconcile-flutterwave.js",
     "test": "node --test"
   },
   "dependencies": {

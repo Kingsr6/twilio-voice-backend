@@ -2165,6 +2165,61 @@ router.get(
 );
 
 // ============================================================
+// POST /wallet/admin/payments/reconcile
+// Explicit administrator-triggered reconciliation. Uses the same
+// provider verification, intent-window and idempotent credit path as
+// the scheduled reconciler; it never trusts browser-supplied payment data.
+// ============================================================
+
+router.post(
+  "/wallet/admin/payments/reconcile",
+  createRateLimiter({
+    windowMs: 10 * 60 * 1000,
+    max: 5,
+    key: (req) => req.authUserId || req.ip,
+    message: "Too many manual payment reconciliation attempts.",
+  }),
+  async (req, res) => {
+    if (req.authUser?.role !== "admin") {
+      return res.status(403).json({ error: "Admin access required." });
+    }
+    if (req.body?.confirm !== true) {
+      return res.status(400).json({
+        triggered: false,
+        error: "Explicit confirmation is required to start payment reconciliation.",
+      });
+    }
+
+    const parsedLimit = Number.parseInt(req.body?.limit, 10);
+    const limit = Number.isInteger(parsedLimit)
+      ? Math.min(50, Math.max(1, parsedLimit))
+      : 25;
+
+    try {
+      const summary = await reconcilePendingFlutterwavePayments({ limit });
+      if (summary.skipped) {
+        return res.status(409).json({
+          triggered: false,
+          reason: summary.reason || "reconciliation_unavailable",
+          summary,
+        });
+      }
+      return res.json({
+        triggered: true,
+        summary,
+        note: "Only provider-verified successful payments inside their valid intent windows can be credited.",
+      });
+    } catch (error) {
+      console.error("[wallet/admin/payments/reconcile] Error:", error.message || error);
+      return res.status(502).json({
+        triggered: false,
+        error: "Payment reconciliation could not be completed. Check backend logs and retry later.",
+      });
+    }
+  }
+);
+
+// ============================================================
 // GET /wallet/admin/payments
 // Read-only payment operations queue. Provider verification/crediting
 // remains in the existing webhook and reconciliation workflows.

@@ -22,6 +22,7 @@ router.param("deviceId", (req, res, next, value) => {
 });
 
 let lastSignalCleanupAt = 0;
+let lastStaleCallCleanupAt = 0;
 
 async function initPrivateSchema() {
   await wallet.ensureReady();
@@ -64,6 +65,7 @@ async function initPrivateSchema() {
   await pool.query("CREATE INDEX IF NOT EXISTS idx_private_calls_caller_created ON private_call_sessions(caller_user_id,created_at DESC)");
   await pool.query("CREATE INDEX IF NOT EXISTS idx_private_calls_receiver_created ON private_call_sessions(receiver_user_id,created_at DESC)");
   await pool.query("CREATE INDEX IF NOT EXISTS idx_private_calls_status_created ON private_call_sessions(status,created_at)");
+  await pool.query("CREATE INDEX IF NOT EXISTS idx_private_calls_accepted_answered ON private_call_sessions(answered_at) WHERE status='accepted' AND answered_at IS NOT NULL");
   await pool.query("ALTER TABLE private_call_sessions ADD COLUMN IF NOT EXISTS duration_seconds INTEGER");
   await pool.query(
     "CREATE TABLE IF NOT EXISTS private_call_signals (" +
@@ -76,6 +78,8 @@ async function initPrivateSchema() {
     "CHECK (sender_user_id <> recipient_user_id))"
   );
   await pool.query("CREATE INDEX IF NOT EXISTS idx_private_signals_recipient_expiry ON private_call_signals(recipient_user_id,expires_at)");
+  await pool.query("CREATE INDEX IF NOT EXISTS idx_private_signals_call_created ON private_call_signals(call_id,created_at)");
+  await pool.query("CREATE INDEX IF NOT EXISTS idx_private_signals_expiry ON private_call_signals(expires_at)");
   await pool.query("CREATE SEQUENCE IF NOT EXISTS private_call_signals_id_seq");
   await pool.query("ALTER TABLE private_call_signals ALTER COLUMN id SET DEFAULT nextval('private_call_signals_id_seq')");
   await pool.query(
@@ -109,15 +113,41 @@ router.use(createPostgresRateLimiter({
 }));
 
 async function expireStaleCalls() {
-  await pool.query(
-    "UPDATE private_call_sessions SET status='missed',ended_at=NOW() " +
-    "WHERE status='ringing' AND created_at <= NOW() - INTERVAL '45 seconds'"
-  );
-  await pool.query(
-    "UPDATE private_call_sessions SET status='failed',ended_at=NOW(), " +
-    "duration_seconds=GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (NOW()-answered_at)))::INTEGER) " +
-    "WHERE status='accepted' AND answered_at <= NOW() - INTERVAL '4 hours'"
-  );
+  // Avoid running table updates on every call-history request. The local
+  // throttle limits attempts per instance; the advisory lock coordinates
+  // cleanup across multiple instances sharing this database.
+  const now = Date.now();
+  if (now - lastStaleCallCleanupAt < 30_000) return;
+  lastStaleCallCleanupAt = now;
+
+  const client = await pool.connect();
+  let lockHeld = false;
+  try {
+    const lock = await client.query(
+      "SELECT pg_try_advisory_lock($1) AS locked",
+      [72190620]
+    );
+    lockHeld = lock.rows[0]?.locked === true;
+    if (!lockHeld) return;
+
+    await client.query(
+      "UPDATE private_call_sessions SET status='missed',ended_at=NOW() " +
+      "WHERE status='ringing' AND created_at <= NOW() - INTERVAL '45 seconds'"
+    );
+    await client.query(
+      "UPDATE private_call_sessions SET status='failed',ended_at=NOW(), " +
+      "duration_seconds=GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (NOW()-answered_at)))::INTEGER) " +
+      "WHERE status='accepted' AND answered_at <= NOW() - INTERVAL '4 hours'"
+    );
+  } catch (error) {
+    lastStaleCallCleanupAt = 0;
+    throw error;
+  } finally {
+    if (lockHeld) {
+      await client.query("SELECT pg_advisory_unlock($1)", [72190620]).catch(() => {});
+    }
+    client.release();
+  }
 }
 
 router.use(async (req, res, next) => {
@@ -429,7 +459,7 @@ router.post("/private/devices/:deviceId/revoke", async (req, res) => {
 
 router.post("/private/calls", async (req, res) => {
   if (!requireActiveAccount(req, res)) return;
-  await expireStaleCalls().catch(() => {});
+  expireStaleCalls().catch((error) => console.error("[private/calls] Stale-call cleanup failed:", error.message || error));
   const gcId = normalizeGcId(req.body.callee_gc_id);
   if (!/^GC-\d{8}$/.test(gcId)) return res.status(400).json({ error: "A valid destination GlobalCall ID is required." });
   try {

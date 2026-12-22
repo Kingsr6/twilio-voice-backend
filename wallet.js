@@ -158,6 +158,12 @@ async function initSchema() {
     ALTER TABLE voice_call_sessions
       ADD COLUMN IF NOT EXISTS receiver_user_id TEXT;
 
+    CREATE INDEX IF NOT EXISTS idx_voice_call_sessions_created
+      ON voice_call_sessions(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_call_charges_created
+      ON call_charges(created_at DESC) WHERE status = 'successful';
+    CREATE INDEX IF NOT EXISTS idx_funding_credits_created
+      ON funding_credits(created_at DESC) WHERE status = 'successful';
     CREATE INDEX IF NOT EXISTS idx_voice_call_sessions_user_created
       ON voice_call_sessions(caller_user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_voice_call_sessions_receiver_created
@@ -2133,6 +2139,157 @@ router.get(
     }
   }
 );
+
+// ============================================================
+// GET /wallet/admin/analytics
+// Operational analytics from authoritative PostgreSQL records.
+// Base44's built-in User entity does not expose count/aggregate/cursor APIs;
+// registered-account totals are therefore explicitly marked unavailable.
+// Private identity growth is reported separately and never presented as
+// total registered users.
+// ============================================================
+
+router.get("/wallet/admin/analytics", async (req, res) => {
+  if (req.authUser?.role !== "admin") {
+    return res.status(403).json({ error: "Admin access required." });
+  }
+  const parsedDays = Number.parseInt(req.query.days, 10);
+  const days = [7, 30, 90].includes(parsedDays) ? parsedDays : 30;
+  try {
+    const [voice, privateCalls, revenue, funding, identities, identityTotal] = await Promise.all([
+      pool.query(
+        `SELECT (created_at AT TIME ZONE 'UTC')::date::text AS date,
+                COUNT(*)::integer AS total,
+                COUNT(*) FILTER (WHERE COALESCE(dial_status,status) IN ('failed','busy','no-answer','canceled'))::integer AS failed,
+                COUNT(*) FILTER (WHERE COALESCE(dial_status,status) = 'completed')::integer AS completed,
+                COALESCE(SUM(duration_seconds),0)::bigint AS duration_seconds
+         FROM voice_call_sessions
+         WHERE created_at >= NOW() - ($1::int * INTERVAL '1 day')
+         GROUP BY (created_at AT TIME ZONE 'UTC')::date
+         ORDER BY (created_at AT TIME ZONE 'UTC')::date`,
+        [days]
+      ),
+      pool.query(
+        `SELECT (created_at AT TIME ZONE 'UTC')::date::text AS date,
+                COUNT(*)::integer AS total,
+                COUNT(*) FILTER (WHERE status IN ('failed','rejected','missed'))::integer AS failed,
+                COUNT(*) FILTER (WHERE status = 'accepted')::integer AS accepted,
+                COALESCE(SUM(duration_seconds),0)::bigint AS duration_seconds
+         FROM private_call_sessions
+         WHERE created_at >= NOW() - ($1::int * INTERVAL '1 day')
+         GROUP BY (created_at AT TIME ZONE 'UTC')::date
+         ORDER BY (created_at AT TIME ZONE 'UTC')::date`,
+        [days]
+      ),
+      pool.query(
+        `SELECT (created_at AT TIME ZONE 'UTC')::date::text AS date,
+                COUNT(*)::integer AS charged_calls,
+                COALESCE(SUM(amount),0)::numeric(14,2) AS revenue
+         FROM call_charges
+         WHERE status='successful' AND created_at >= NOW() - ($1::int * INTERVAL '1 day')
+         GROUP BY (created_at AT TIME ZONE 'UTC')::date
+         ORDER BY (created_at AT TIME ZONE 'UTC')::date`,
+        [days]
+      ),
+      pool.query(
+        `SELECT (created_at AT TIME ZONE 'UTC')::date::text AS date,
+                COUNT(*)::integer AS successful_topups,
+                COALESCE(SUM(amount),0)::numeric(14,2) AS topup_amount
+         FROM funding_credits
+         WHERE status='successful' AND created_at >= NOW() - ($1::int * INTERVAL '1 day')
+         GROUP BY (created_at AT TIME ZONE 'UTC')::date
+         ORDER BY (created_at AT TIME ZONE 'UTC')::date`,
+        [days]
+      ),
+      pool.query(
+        `SELECT (created_at AT TIME ZONE 'UTC')::date::text AS date,
+                COUNT(*)::integer AS new_private_identities
+         FROM private_identities
+         WHERE created_at >= NOW() - ($1::int * INTERVAL '1 day')
+         GROUP BY (created_at AT TIME ZONE 'UTC')::date
+         ORDER BY (created_at AT TIME ZONE 'UTC')::date`,
+        [days]
+      ),
+      pool.query("SELECT COUNT(*)::bigint AS total FROM private_identities"),
+    ]);
+
+    const byDate = (result) => new Map(result.rows.map((row) => [row.date, row]));
+    const voiceByDate = byDate(voice);
+    const privateByDate = byDate(privateCalls);
+    const revenueByDate = byDate(revenue);
+    const fundingByDate = byDate(funding);
+    const identitiesByDate = byDate(identities);
+    const daily = [];
+    for (let offset = days - 1; offset >= 0; offset -= 1) {
+      const date = new Date();
+      date.setUTCHours(0, 0, 0, 0);
+      date.setUTCDate(date.getUTCDate() - offset);
+      const key = date.toISOString().slice(0, 10);
+      const v = voiceByDate.get(key) || {};
+      const p = privateByDate.get(key) || {};
+      const r = revenueByDate.get(key) || {};
+      const f = fundingByDate.get(key) || {};
+      const u = identitiesByDate.get(key) || {};
+      daily.push({
+        date: key,
+        voiceCalls: Number(v.total || 0),
+        voiceCallsCompleted: Number(v.completed || 0),
+        voiceCallsFailed: Number(v.failed || 0),
+        privateCalls: Number(p.total || 0),
+        privateCallsAccepted: Number(p.accepted || 0),
+        privateCallsFailed: Number(p.failed || 0),
+        totalCalls: Number(v.total || 0) + Number(p.total || 0),
+        totalFailedCalls: Number(v.failed || 0) + Number(p.failed || 0),
+        callDurationSeconds: Number(v.duration_seconds || 0) + Number(p.duration_seconds || 0),
+        chargedCalls: Number(r.charged_calls || 0),
+        callRevenue: Number(r.revenue || 0),
+        successfulTopups: Number(f.successful_topups || 0),
+        topupAmount: Number(f.topup_amount || 0),
+        newPrivateIdentities: Number(u.new_private_identities || 0),
+      });
+    }
+    const sum = (field) => daily.reduce((total, item) => total + Number(item[field] || 0), 0);
+    return res.json({
+      periodDays: days,
+      timezone: "UTC",
+      totals: {
+        voiceCalls: sum("voiceCalls"),
+        voiceCallsCompleted: sum("voiceCallsCompleted"),
+        voiceCallsFailed: sum("voiceCallsFailed"),
+        privateCalls: sum("privateCalls"),
+        privateCallsAccepted: sum("privateCallsAccepted"),
+        privateCallsFailed: sum("privateCallsFailed"),
+        totalCalls: sum("totalCalls"),
+        totalFailedCalls: sum("totalFailedCalls"),
+        callDurationSeconds: sum("callDurationSeconds"),
+        chargedCalls: sum("chargedCalls"),
+        callRevenue: sum("callRevenue"),
+        successfulTopups: sum("successfulTopups"),
+        topupAmount: sum("topupAmount"),
+        newPrivateIdentities: sum("newPrivateIdentities"),
+      },
+      userGrowth: {
+        registeredUsers: null,
+        registeredUsersAvailable: false,
+        reason: "The Base44 built-in User entity does not support count, aggregate, or cursor pagination through its SDK.",
+        totalPrivateIdentities: Number(identityTotal.rows[0]?.total || 0),
+        newPrivateIdentitiesInPeriod: sum("newPrivateIdentities"),
+        note: "Private identities are a subset of accounts, not total registered users.",
+      },
+      daily,
+      sources: {
+        voiceCalls: "voice_call_sessions",
+        privateCalls: "private_call_sessions",
+        callRevenue: "successful call_charges",
+        topups: "successful funding_credits",
+        privateIdentityGrowth: "private_identities",
+      },
+    });
+  } catch (error) {
+    console.error("[wallet/admin/analytics] Error:", error.message || error);
+    return res.status(500).json({ error: "Could not load operational analytics." });
+  }
+});
 
 // ============================================================
 // GET /wallet/admin/reconciliation

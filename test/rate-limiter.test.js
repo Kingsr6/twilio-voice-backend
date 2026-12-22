@@ -41,7 +41,7 @@ test("shared limiter initializes schema once and uses a hashed shared key", asyn
   const insert = pool.calls.find((call) => call.sql.includes("INSERT INTO api_rate_limit_buckets"));
   assert.match(insert.params[0], /^[a-f0-9]{64}$/);
   assert.equal(insert.params[0].includes("user-private-123"), false);
-  assert.match(insert.sql, /ON CONFLICT \(bucket_key, window_id\) DO UPDATE/);
+  assert.match(insert.sql, /ON CONFLICT \(bucket_key, window_id\)\s+DO UPDATE/);
 });
 
 test("shared limiter returns 429 after the configured limit", async () => {

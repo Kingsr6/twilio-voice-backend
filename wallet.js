@@ -3480,6 +3480,7 @@ router.processFlutterwaveWebhook = async (transactionId) => {
     expectedTxRef: String(transaction.tx_ref || ""),
   });
 };
+router.recordAdminActivity = recordAdminActivity;
 router.reconcilePendingFlutterwavePayments = reconcilePendingFlutterwavePayments;
 router.closePool = () => pool.end();
 

@@ -2047,7 +2047,6 @@ router.get(
 
       const balanceByUser = new Map(wallets.rows.map((row) => [row.user_id, Number(row.balance || 0)]));
       const identityByUser = new Map(identities.rows.map((row) => [row.user_id, row]));
-      const last = visibleUsers[visibleUsers.length - 1];
       const nextCursor = hasMore
         ? Buffer.from(JSON.stringify({ skip: skip + visibleUsers.length })).toString("base64url")
         : null;
@@ -2133,10 +2132,9 @@ router.get(
 // ============================================================
 // GET /wallet/admin/analytics
 // Operational analytics from authoritative PostgreSQL records.
-// Base44's built-in User entity does not expose count/aggregate/cursor APIs;
-// registered-account totals are therefore explicitly marked unavailable.
-// Private identity growth is reported separately and never presented as
-// total registered users.
+// Registered-account counts use Base44's authenticated User count API.
+// Counts are limited by the administrator's User-entity read permissions.
+// Private identity growth is reported separately, never as total accounts.
 // ============================================================
 
 router.get("/wallet/admin/analytics", async (req, res) => {

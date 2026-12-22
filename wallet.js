@@ -1990,50 +1990,40 @@ router.get(
     const rawLimit = Number.parseInt(req.query.limit, 10);
     const limit = Number.isInteger(rawLimit) ? Math.min(100, Math.max(10, rawLimit)) : 25;
     const search = String(req.query.search || "").trim().slice(0, 80);
-    let cursor = null;
+    let skip = 0;
     if (req.query.cursor) {
       try {
         const decoded = Buffer.from(String(req.query.cursor), "base64url").toString("utf8");
-        cursor = JSON.parse(decoded);
-        if (!cursor || typeof cursor.createdDate !== "string" || typeof cursor.id !== "string") {
-          throw new Error("Invalid cursor shape");
-        }
-        if (Number.isNaN(Date.parse(cursor.createdDate)) || !cursor.id || cursor.id.length > 160) {
+        const parsed = JSON.parse(decoded);
+        if (!Number.isSafeInteger(parsed?.skip) || parsed.skip < 0 || parsed.skip > 1000000) {
           throw new Error("Invalid cursor values");
         }
+        skip = parsed.skip;
       } catch {
         return res.status(400).json({ error: "Invalid pagination cursor." });
       }
     }
 
     try {
-      const cursorConditions = cursor
-        ? [
-            { created_date: { $lt: cursor.createdDate } },
-            { created_date: cursor.createdDate, id: { $lt: cursor.id } },
-          ]
-        : [{}];
-      let searchConditions = [{}];
+      let query = {};
       if (search) {
         const regexSpecials = new Set([".", "*", "+", "?", "^", "$", "{", "}", "(", ")", "|", "[", "]", String.fromCharCode(92)]);
         const escaped = Array.from(search, (character) => regexSpecials.has(character) ? String.fromCharCode(92) + character : character).join("");
-        searchConditions = [
-          { full_name: { $regex: escaped } },
-          { email: { $regex: escaped } },
-        ];
+        query = {
+          $or: [
+            { full_name: { $regex: escaped } },
+            { email: { $regex: escaped } },
+          ],
+        };
       }
-      const combinedConditions = [];
-      for (const cursorCondition of cursorConditions) {
-        for (const searchCondition of searchConditions) {
-          combinedConditions.push({ ...cursorCondition, ...searchCondition });
-        }
-      }
-      const query = combinedConditions.length === 1 ? combinedConditions[0] : { $or: combinedConditions };
-      const page = await req.base44Client.entities.User.filter(query, {
-        sort: "-created_date,-id",
-        limit: limit + 1,
-      });
-      const users = Array.isArray(page?.items) ? page.items : [];
+      const page = await req.base44Client.entities.User.filter(
+        query,
+        "-created_date",
+        limit + 1,
+        skip,
+        ["id", "full_name", "email", "role", "created_date", "globalcall_number"]
+      );
+      const users = Array.isArray(page) ? page : [];
       const hasMore = users.length > limit;
       const visibleUsers = hasMore ? users.slice(0, limit) : users;
       const userIds = visibleUsers.map((user) => user.id).filter(Boolean);
@@ -2058,8 +2048,8 @@ router.get(
       const balanceByUser = new Map(wallets.rows.map((row) => [row.user_id, Number(row.balance || 0)]));
       const identityByUser = new Map(identities.rows.map((row) => [row.user_id, row]));
       const last = visibleUsers[visibleUsers.length - 1];
-      const nextCursor = hasMore && last?.created_date && last?.id
-        ? Buffer.from(JSON.stringify({ createdDate: last.created_date, id: last.id })).toString("base64url")
+      const nextCursor = hasMore
+        ? Buffer.from(JSON.stringify({ skip: skip + visibleUsers.length })).toString("base64url")
         : null;
 
       return res.json({

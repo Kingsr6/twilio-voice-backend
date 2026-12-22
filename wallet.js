@@ -2747,6 +2747,80 @@ router.get(
 );
 
 // ============================================================
+// GET /wallet/admin/billing-exceptions
+// Read-only queue for completed calls with missing charges and sessions
+// requiring billing review. No balance changes are performed here.
+// ============================================================
+
+router.get("/wallet/admin/billing-exceptions", async (req, res) => {
+  if (req.authUser?.role !== "admin") {
+    return res.status(403).json({ error: "Admin access required." });
+  }
+  const parsedLimit = Number.parseInt(req.query.limit, 10);
+  const limit = Number.isInteger(parsedLimit) ? Math.min(100, Math.max(1, parsedLimit)) : 25;
+  const parsedPage = Number.parseInt(req.query.page, 10);
+  const page = Number.isInteger(parsedPage) ? Math.max(1, Math.min(100000, parsedPage)) : 1;
+  const offset = (page - 1) * limit;
+  try {
+    const [rows, totals] = await Promise.all([
+      pool.query(
+        `SELECT s.call_sid, s.caller_user_id, s.destination, s.call_type,
+                s.status AS call_status, s.dial_status, s.created_at, s.ended_at,
+                COALESCE(s.duration_seconds, c.duration_seconds, b.duration_seconds) AS duration_seconds,
+                b.id AS billing_session_id, b.status AS billing_session_status,
+                b.reserved_amount, b.amount AS expected_amount, c.amount AS charged_amount,
+                CASE
+                  WHEN b.status = 'billing_review' THEN 'review_required'
+                  WHEN s.dial_status = 'completed' AND c.id IS NULL THEN 'completed_without_charge'
+                  ELSE 'billing_exception'
+                END AS exception_type
+         FROM voice_call_sessions s
+         LEFT JOIN call_billing_sessions b ON b.parent_call_sid = s.call_sid
+         LEFT JOIN call_charges c ON c.provider_call_id = s.dial_call_sid
+         WHERE b.status = 'billing_review'
+            OR (s.call_type = 'external' AND s.dial_status = 'completed' AND c.id IS NULL)
+         ORDER BY s.created_at DESC
+         LIMIT $1 OFFSET $2`,
+        [limit, offset]
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS total
+         FROM voice_call_sessions s
+         LEFT JOIN call_billing_sessions b ON b.parent_call_sid = s.call_sid
+         LEFT JOIN call_charges c ON c.provider_call_id = s.dial_call_sid
+         WHERE b.status = 'billing_review'
+            OR (s.call_type = 'external' AND s.dial_status = 'completed' AND c.id IS NULL)`
+      ),
+    ]);
+    return res.json({
+      page,
+      limit,
+      total: Number(totals.rows[0]?.total || 0),
+      exceptions: rows.rows.map((row) => ({
+        callSid: row.call_sid,
+        userId: row.caller_user_id,
+        destination: row.destination,
+        callType: row.call_type,
+        callStatus: row.call_status,
+        dialStatus: row.dial_status,
+        exceptionType: row.exception_type,
+        billingSessionId: row.billing_session_id || null,
+        billingSessionStatus: row.billing_session_status || null,
+        reservedAmount: row.reserved_amount == null ? null : Number(row.reserved_amount),
+        expectedAmount: row.expected_amount == null ? null : Number(row.expected_amount),
+        chargedAmount: row.charged_amount == null ? null : Number(row.charged_amount),
+        durationSeconds: row.duration_seconds == null ? null : Number(row.duration_seconds),
+        createdAt: row.created_at,
+        endedAt: row.ended_at,
+      })),
+    });
+  } catch (error) {
+    console.error("[wallet/admin/billing-exceptions] Error:", error.message || error);
+    return res.status(500).json({ error: "Could not load billing exceptions." });
+  }
+});
+
+// ============================================================
 // GET /wallet/admin/audit
 // Append-only administrator activity history; secrets and payment payloads
 // are deliberately excluded from event details.

@@ -2164,7 +2164,7 @@ router.get("/wallet/admin/analytics", async (req, res) => {
                 COUNT(*) FILTER (WHERE COALESCE(dial_status,status) = 'completed')::integer AS completed,
                 COALESCE(SUM(duration_seconds),0)::bigint AS duration_seconds
          FROM voice_call_sessions
-         WHERE created_at >= NOW() - ($1::int * INTERVAL '1 day')
+         WHERE created_at >= (((NOW() AT TIME ZONE 'UTC')::date - ($1::int - 1))::timestamp AT TIME ZONE 'UTC')
          GROUP BY (created_at AT TIME ZONE 'UTC')::date
          ORDER BY (created_at AT TIME ZONE 'UTC')::date`,
         [days]
@@ -2176,7 +2176,7 @@ router.get("/wallet/admin/analytics", async (req, res) => {
                 COUNT(*) FILTER (WHERE status = 'accepted')::integer AS accepted,
                 COALESCE(SUM(duration_seconds),0)::bigint AS duration_seconds
          FROM private_call_sessions
-         WHERE created_at >= NOW() - ($1::int * INTERVAL '1 day')
+         WHERE created_at >= (((NOW() AT TIME ZONE 'UTC')::date - ($1::int - 1))::timestamp AT TIME ZONE 'UTC')
          GROUP BY (created_at AT TIME ZONE 'UTC')::date
          ORDER BY (created_at AT TIME ZONE 'UTC')::date`,
         [days]
@@ -2186,7 +2186,7 @@ router.get("/wallet/admin/analytics", async (req, res) => {
                 COUNT(*)::integer AS charged_calls,
                 COALESCE(SUM(amount),0)::numeric(14,2) AS revenue
          FROM call_charges
-         WHERE status='successful' AND created_at >= NOW() - ($1::int * INTERVAL '1 day')
+         WHERE status='successful' AND created_at >= (((NOW() AT TIME ZONE 'UTC')::date - ($1::int - 1))::timestamp AT TIME ZONE 'UTC')
          GROUP BY (created_at AT TIME ZONE 'UTC')::date
          ORDER BY (created_at AT TIME ZONE 'UTC')::date`,
         [days]
@@ -2196,7 +2196,7 @@ router.get("/wallet/admin/analytics", async (req, res) => {
                 COUNT(*)::integer AS successful_topups,
                 COALESCE(SUM(amount),0)::numeric(14,2) AS topup_amount
          FROM funding_credits
-         WHERE status='successful' AND created_at >= NOW() - ($1::int * INTERVAL '1 day')
+         WHERE status='successful' AND created_at >= (((NOW() AT TIME ZONE 'UTC')::date - ($1::int - 1))::timestamp AT TIME ZONE 'UTC')
          GROUP BY (created_at AT TIME ZONE 'UTC')::date
          ORDER BY (created_at AT TIME ZONE 'UTC')::date`,
         [days]
@@ -2205,7 +2205,7 @@ router.get("/wallet/admin/analytics", async (req, res) => {
         `SELECT (created_at AT TIME ZONE 'UTC')::date::text AS date,
                 COUNT(*)::integer AS new_private_identities
          FROM private_identities
-         WHERE created_at >= NOW() - ($1::int * INTERVAL '1 day')
+         WHERE created_at >= (((NOW() AT TIME ZONE 'UTC')::date - ($1::int - 1))::timestamp AT TIME ZONE 'UTC')
          GROUP BY (created_at AT TIME ZONE 'UTC')::date
          ORDER BY (created_at AT TIME ZONE 'UTC')::date`,
         [days]
